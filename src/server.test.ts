@@ -15,11 +15,14 @@ vi.mock('./server-state.js', () => ({
         selectAccount: vi.fn().mockReturnValue({ account: { email: 'test@example.com' } }),
         getTokenForAccount: vi.fn().mockResolvedValue('fake-token'),
         isAllRateLimited: vi.fn().mockReturnValue(false),
+        anyAccountOffers: vi.fn().mockReturnValue(false),
         resetAllRateLimits: vi.fn(),
         getStatus: vi.fn().mockReturnValue({ accounts: [] }),
         getAllAccounts: vi.fn().mockReturnValue([])
     },
+    accountQuotaReporter: { getAccountQuotas: vi.fn().mockResolvedValue({ accounts: [] }) },
     ensureInitialized: vi.fn().mockResolvedValue(undefined),
+    warmUp: vi.fn(),
     FALLBACK_ENABLED: false
 }));
 
@@ -32,7 +35,9 @@ vi.mock('./cloudcode/index.js', () => ({
     fetchAvailableModels: vi.fn(),
     getModelQuotas: vi.fn().mockResolvedValue({}),
     getSubscriptionTier: vi.fn().mockResolvedValue('free'),
-    isValidModel: vi.fn().mockResolvedValue(true)
+    retrieveModel: vi.fn().mockResolvedValue(null),
+    isValidModel: vi.fn().mockResolvedValue(true),
+    getAvailableModelIds: vi.fn().mockResolvedValue(null)
 }));
 
 const { default: app } = await import('./server.js');

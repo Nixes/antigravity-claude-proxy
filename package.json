@@ -27,6 +27,9 @@
     "accounts:list": "node src/cli/accounts.js list",
     "accounts:remove": "node src/cli/accounts.js remove",
     "accounts:verify": "node src/cli/accounts.js verify",
+    "accounts:unban": "node src/cli/accounts.js unban",
+    "backend": "node bin/cli.js backend",
+    "agy": "node bin/cli.js agy",
     "test": "node tests/run-all.cjs",
     "test:signatures": "node tests/test-thinking-signatures.cjs",
     "test:multiturn": "node tests/test-multiturn-thinking-tools.cjs",
@@ -53,11 +56,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/badri-s2001/antigravity-claude-proxy.git"
+    "url": "git+https://github.com/badrisnarayanan/antigravity-claude-proxy.git"
   },
-  "homepage": "https://github.com/badri-s2001/antigravity-claude-proxy#readme",
+  "homepage": "https://github.com/badrisnarayanan/antigravity-claude-proxy#readme",
   "bugs": {
-    "url": "https://github.com/badri-s2001/antigravity-claude-proxy/issues"
+    "url": "https://github.com/badrisnarayanan/antigravity-claude-proxy/issues"
   },
   "engines": {
     "node": ">=22.19.0"

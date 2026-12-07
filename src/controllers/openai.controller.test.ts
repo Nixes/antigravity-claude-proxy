@@ -16,7 +16,8 @@ vi.mock('../modules/usage-stats.js', () => ({
 vi.mock('../cloudcode/index.js', () => ({
     sendMessageStandard: vi.fn().mockResolvedValue({ candidates: [] }),
     sendMessageStreamStandard: vi.fn(),
-    isValidModel: vi.fn().mockResolvedValue(true)
+    isValidModel: vi.fn().mockResolvedValue(true),
+    getAvailableModelIds: vi.fn().mockResolvedValue(null)
 }));
 
 vi.mock('../api/openai.js', () => ({
@@ -30,6 +31,7 @@ vi.mock('../server-state.js', () => ({
         selectAccount: vi.fn().mockReturnValue({ account: { email: 'test@example.com' } }),
         getTokenForAccount: vi.fn().mockResolvedValue('fake-token'),
         isAllRateLimited: vi.fn().mockReturnValue(false),
+        anyAccountOffers: vi.fn().mockReturnValue(false),
         resetAllRateLimits: vi.fn()
     },
     ensureInitialized: vi.fn().mockResolvedValue(undefined),
@@ -115,7 +117,7 @@ describe('OpenAI Controller - Model Mapping & Usage Stats (#402)', () => {
 
     it('resolves built-in model mappings and tracks resolved model on successful dispatch', async () => {
         vi.mocked(openaiApi.parseOpenAIRequest).mockReturnValueOnce({
-            model: 'claude-opus-4-6-thinking',
+            model: 'claude-opus-5-5',
             contents: [],
             generationConfig: {}
         });
@@ -128,9 +130,10 @@ describe('OpenAI Controller - Model Mapping & Usage Stats (#402)', () => {
             });
 
         expect(res.status).toBe(200);
-        expect(vi.mocked(openaiApi.parseOpenAIRequest).mock.calls[0][0].model).toBe('claude-opus-4-6-thinking');
+        expect(vi.mocked(openaiApi.parseOpenAIRequest).mock.calls[0][0].model).toBe('claude-opus-5-5');
+        expect(vi.mocked(cloudcode.sendMessageStandard).mock.calls[0][0].model).toBe('claude-opus-5-5-medium');
         expect(usageStats.track).toHaveBeenCalledTimes(1);
-        expect(usageStats.track).toHaveBeenCalledWith('claude-opus-4-6-thinking');
+        expect(usageStats.track).toHaveBeenCalledWith('claude-opus-5-5-medium');
     });
 
     it('does not track usage when upstream throws an error', async () => {

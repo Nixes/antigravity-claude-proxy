@@ -1,11 +1,18 @@
 import { Router } from 'express';
 import { accountManager, ensureInitialized, FALLBACK_ENABLED } from '../server-state.js';
 import { forceRefresh } from '../auth/token-extractor.js';
-import { sendMessage, sendMessageStream, isValidModel } from '../cloudcode/index.js';
+import { sendMessage, sendMessageStream } from '../cloudcode/index.js';
 import { parseError } from '../utils/error-parser.js';
 import { config } from '../config.js';
+import { STREAM_HEADER_GRACE_MS, STREAM_PING_INTERVAL_MS } from '../constants.js';
+import { ClientDisconnectedError } from '../errors.js';
 import { logger } from '../utils/logger.js';
-import { resolveModelId } from '../utils/model-resolver.js';
+import { resolveUserModelMapping } from '../utils/model-resolver.js';
+import { firstEvent, writeEvents } from '../utils/stream-response.js';
+import { geminiOutputSchema, assertGeminiStructuredResponse } from '../format/structured-output.js';
+import { getBackend } from '../backend.js';
+import * as agyBackend from '../agy/index.js';
+import { resolvePoolModel } from './pool-model.js';
 import usageStats from '../modules/usage-stats.js';
 
 const anthropicRouter = Router();
@@ -26,8 +33,10 @@ anthropicRouter.post('/messages/count_tokens', (req, res) => {
 
 anthropicRouter.post('/messages', async (req, res) => {
     try {
+        // Fixed for the whole reply, so switching does not affect running ones
+        const backend = getBackend();
         // Ensure account manager is initialized
-        await ensureInitialized();
+        if (backend === 'cloudcode') await ensureInitialized();
 
         const {
             model,
@@ -41,33 +50,19 @@ anthropicRouter.post('/messages', async (req, res) => {
             top_p,
             top_k,
             temperature,
+            stop_sequences,
+            output_config,
             google_search
         } = req.body ?? {};
 
-        // Resolve model mapping (user config > built-in aliases)
-        const modelId = resolveModelId(
+        // Resolve the user's model mapping, then (Cloud Code) the live model catalog
+        const requestedModel = resolveUserModelMapping(
             model || 'claude-3-5-sonnet-20241022',
             config.modelMapping
         );
-
-        // Validate model ID before processing
-        const { account: validationAccount } = accountManager.selectAccount();
-        if (validationAccount) {
-            const token = await accountManager.getTokenForAccount(validationAccount);
-            const projectId = validationAccount.subscription?.projectId || null;
-            const valid = await isValidModel(modelId, token, projectId);
-
-            if (!valid) {
-                throw new Error(`invalid_request_error: Invalid model: ${modelId}. Use /v1/models to see available models.`);
-            }
-        }
-
-        // Optimistic Retry: If ALL accounts are rate-limited for this model, reset them to force a fresh check.
-        // If we have some available accounts, we try them first.
-        if (accountManager.isAllRateLimited(modelId)) {
-            logger.warn(`[Server] All accounts rate-limited for ${modelId}. Resetting state for optimistic retry.`);
-            accountManager.resetAllRateLimits();
-        }
+        const modelId = backend === 'agy'
+            ? requestedModel
+            : await resolvePoolModel(requestedModel, { tools, tool_choice });
 
         // Validate required fields
         if (!messages || !Array.isArray(messages)) {
@@ -98,9 +93,13 @@ anthropicRouter.post('/messages', async (req, res) => {
             top_p,
             top_k,
             temperature,
+            stop_sequences,
+            output_config,
             google_search
         };
 
+        // Reject unsupported output formats before making a backend request.
+        if (backend === 'cloudcode') geminiOutputSchema(request);
         logger.info(`[API] Request for model: ${request.model}, stream: ${!!stream}`);
 
         // Debug: Log message structure to diagnose tool_use/tool_result ordering
@@ -115,48 +114,48 @@ anthropicRouter.post('/messages', async (req, res) => {
         }
 
         if (stream) {
-            // Handle streaming response
-            // Do NOT flush headers immediately. We need to wait for the first chunk
-            // to ensure we don't send a 200 OK if the upstream fails immediately (e.g. 429/503).
+            // Handle streaming response. Headers wait for the first upstream
+            // event so an immediate failure (429, 503, 400) keeps its HTTP
+            // status; a slow first event gets headers and pings instead (see
+            // utils/stream-response.js).
+            const started = Date.now();
+            const clientGone = new AbortController();
+            const onClose = () => {
+                if (!res.writableFinished) clientGone.abort(new ClientDisconnectedError());
+            };
+            res.on('close', onClose);
+            let slowStart = false;
 
             try {
-                // Initialize the generator
-                const generator = sendMessageStream(request, accountManager, FALLBACK_ENABLED);
-                
-                // BUFFERING STRATEGY:
-                // Pull the first event *before* sending headers. 
-                // If this throws, we can safely send a 4xx/5xx error JSON.
-                const firstResult = await generator.next();
+                const generator = backend === 'agy'
+                    ? agyBackend.sendMessageStream(request, { signal: clientGone.signal })
+                    : sendMessageStream(request, accountManager, FALLBACK_ENABLED, { signal: clientGone.signal });
+                const firstResult = await firstEvent(res, generator, {
+                    graceMs: STREAM_HEADER_GRACE_MS,
+                    pingMs: STREAM_PING_INTERVAL_MS,
+                    onSlowStart: () => {
+                        slowStart = true;
+                        logger.info(`[API] No upstream event for ${modelId} after ${STREAM_HEADER_GRACE_MS}ms; sending headers and pings`);
+                    }
+                });
+                if (slowStart) logger.info(`[API] First upstream event for ${modelId} after ${Date.now() - started}ms`);
 
-                // If we get here, the stream started successfully.
-                usageStats.track(modelId);
-                res.status(200);
-                res.setHeader('Content-Type', 'text/event-stream');
-                res.setHeader('Cache-Control', 'no-cache');
-                res.setHeader('Connection', 'keep-alive');
-                res.setHeader('X-Accel-Buffering', 'no');
-                res.flushHeaders();
-
-                // If the generator isn't done, send the first chunk
-                if (!firstResult.done) {
-                    res.write(`event: ${firstResult.value.type}\ndata: ${JSON.stringify(firstResult.value)}\n\n`);
-                    if (res.flush) res.flush();
-                }
-
-                // Continue with the rest of the stream
-                for await (const event of generator) {
-                    res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-                    if (res.flush) res.flush();
-                }
-                
-                res.end();
+                // agy answers every Claude model name with its own model
+                const answeredBy = backend === 'agy' && firstResult.value?.message?.model;
+                usageStats.track(answeredBy || modelId);
+                await writeEvents(res, generator, firstResult);
 
             } catch (error) {
+                if (clientGone.signal.aborted) {
+                    logger.info(`[API] Client disconnected from ${modelId} stream after ${Date.now() - started}ms; upstream request cancelled`);
+                    return;
+                }
+
                 // If we haven't sent headers yet, we can send a proper error status
                 if (!res.headersSent) {
                     logger.error('[API] Initial stream error:', error);
                     const { errorType, statusCode, errorMessage } = parseError(error);
-                    
+
                     return res.status(statusCode).json({
                         type: 'error',
                         error: {
@@ -165,9 +164,9 @@ anthropicRouter.post('/messages', async (req, res) => {
                         }
                     });
                 }
-                
-                // If headers were already sent (should only happen if error occurs mid-stream),
-                // we have to fallback to SSE error event
+
+                // Headers already sent: mid-stream error, or an error after a
+                // slow start. Report it as an SSE error event.
                 logger.error('[API] Mid-stream error:', error);
                 const { errorType, errorMessage } = parseError(error);
 
@@ -176,11 +175,22 @@ anthropicRouter.post('/messages', async (req, res) => {
                     error: { type: errorType, message: errorMessage }
                 })}\n\n`);
                 res.end();
+            } finally {
+                res.off('close', onClose);
             }
 
+        } else if (backend === 'agy') {
+            const clientGone = new AbortController();
+            res.on('close', () => {
+                if (!res.writableFinished) clientGone.abort(new ClientDisconnectedError());
+            });
+            const response = await agyBackend.sendMessage(request, { signal: clientGone.signal });
+            usageStats.track(response.model);
+            res.json(response);
         } else {
             // Handle non-streaming response
             const response = await sendMessage(request, accountManager, FALLBACK_ENABLED);
+            assertGeminiStructuredResponse(request, response);
             usageStats.track((response as { model?: string } | undefined)?.model || modelId);
             res.json(response);
         }
@@ -199,6 +209,7 @@ anthropicRouter.post('/messages', async (req, res) => {
                 await forceRefresh();
                 errorMessage = 'Token was expired and has been refreshed. Please retry your request.';
             } catch (refreshError) {
+                logger.warn(`[API] Token refresh failed: ${(refreshError as Error).message}`);
                 errorMessage = 'Could not refresh token. Make sure Antigravity is running.';
             }
         }

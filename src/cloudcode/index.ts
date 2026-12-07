@@ -12,19 +12,21 @@
 // Re-export public API
 export { sendMessage, sendMessageStandard } from './message-handler.js';
 export { sendMessageStream, sendMessageStreamStandard } from './streaming-handler.js';
-export { listModels, fetchAvailableModels, getModelQuotas, getSubscriptionTier, isValidModel } from './model-api.js';
+export { listModels, retrieveModel, fetchAvailableModels, getModelQuotas, getSubscriptionTier, isValidModel, getAvailableModelIds } from './model-api.js';
 
 // Default export for backwards compatibility
 import { sendMessage } from './message-handler.js';
 import { sendMessageStream } from './streaming-handler.js';
-import { listModels, fetchAvailableModels, getModelQuotas, getSubscriptionTier, isValidModel } from './model-api.js';
+import { listModels, retrieveModel, fetchAvailableModels, getModelQuotas, getSubscriptionTier, isValidModel, getAvailableModelIds } from './model-api.js';
 
 export default {
     sendMessage,
     sendMessageStream,
     listModels,
+    retrieveModel,
     fetchAvailableModels,
     getModelQuotas,
     getSubscriptionTier,
-    isValidModel
+    isValidModel,
+    getAvailableModelIds
 };

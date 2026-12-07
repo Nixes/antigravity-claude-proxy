@@ -5,12 +5,15 @@
 
 // Initialize proxy support BEFORE any other imports that may use fetch
 import './utils/proxy.js';
+// Prefer IPv4 for outbound requests unless the user chose otherwise (#384)
+import './utils/dns-order.js';
 
-import app, { accountManager } from './server.js';
+import app, { accountManager, warmUp } from './server.js';
 import { DEFAULT_PORT } from './constants.js';
 import { logger } from './utils/logger.js';
 import { config } from './config.js';
 import { STRATEGY_NAMES } from './account-manager/strategies/index.js';
+import { getBackend } from './backend.js';
 import { getPackageVersion } from './utils/helpers.js';
 import path from 'path';
 import os from 'os';
@@ -66,11 +69,27 @@ if (process.env.HOST) {
 const HOME_DIR = os.homedir();
 const CONFIG_DIR = path.join(HOME_DIR, '.antigravity-claude-proxy');
 
-const server = app.listen(PORT, HOST, () => {
-    // Get actual bound address
+// Express 5 calls this callback with the error when listen fails (e.g. port in use),
+// so handle that here instead of crashing on a null server.address() (#409).
+const server = app.listen(PORT, HOST, (err) => {
+    if (err) {
+        if (err.code === 'EADDRINUSE') {
+            logger.error(`[Startup] Port ${PORT} is already in use. Another program (maybe another copy of the proxy) is listening there.`);
+            logger.error('[Startup] Stop it, or start on another port by setting PORT (for example PORT=8081).');
+        } else if (err.code === 'EACCES') {
+            logger.error(`[Startup] No permission to listen on ${HOST}:${PORT}. Try another port by setting PORT.`);
+        } else {
+            logger.error(`[Startup] Server failed to start: ${err.message}`);
+        }
+        process.exit(1);
+    }
+
     const address = server.address();
-    const boundHost = typeof address === 'string' ? address : address.address;
-    const boundPort = typeof address === 'string' ? null : address.port;
+    const boundHost = typeof address === 'string' ? address : (address?.address || HOST);
+    const boundPort = typeof address === 'string' ? null : (address?.port || PORT);
+
+    // Load accounts now and start the background model-list refresh (#420)
+    warmUp();
 
     // Clear console for a clean start
     console.clear();
@@ -86,6 +105,7 @@ const server = app.listen(PORT, HOST, () => {
     let controlSection = '║  Control:                                                    ║\n';
     controlSection += '║    --strategy=<s>     Set account selection strategy         ║\n';
     controlSection += `${border}  ${align(strategyLine2)}${border}\n`;
+    controlSection += '║    --backend=<b>      cloudcode (default) or agy             ║\n';
     if (!isDebug) {
         controlSection += '║    --dev-mode         Enable developer mode                  ║\n';
     }
@@ -101,6 +121,9 @@ const server = app.listen(PORT, HOST, () => {
     let statusSection = '║                                                              ║\n';
     statusSection += '║  Active Modes:                                               ║\n';
     statusSection += `${border}    ${align4(`✓ Strategy: ${strategyLabel}`)}${border}\n`;
+    if (getBackend() === 'agy') {
+        statusSection += `${border}    ${align4('✓ Backend: agy (Antigravity CLI, one account)')}${border}\n`;
+    }
     if (isDebug) {
         statusSection += '║    ✓ Developer mode enabled                                   ║\n';
     }
@@ -110,6 +133,19 @@ const server = app.listen(PORT, HOST, () => {
     if (process.env.CLAUDE_CONFIG_PATH) {
         statusSection += `${border}    ${align4(`✓ Claude config: ${process.env.CLAUDE_CONFIG_PATH}`)}${border}\n`;
     }
+
+    const agySection = `║  agy account (one):                                          ║
+║    Sign in:  acc agy login                                   ║
+║    Check:    acc agy status                                  ║
+║                                                              ║`;
+    const poolSection = `║  Add Google accounts:                                        ║
+║    npm run accounts                                          ║
+║                                                              ║
+║  Prerequisites (if no accounts configured):                  ║
+║    - Antigravity must be running                             ║
+║    - Have a chat panel open in Antigravity                   ║
+║                                                              ║`;
+    const accountSection = getBackend() === 'agy' ? agySection : poolSection;
 
     const environmentSection = `║  Environment Variables:                                      ║
 ║    PORT                Server port (default: 8080)           ║
@@ -143,18 +179,15 @@ ${border}    ${align4(`export ANTHROPIC_BASE_URL=http://localhost:${PORT}`)}${bo
 ${border}    ${align4(`export ANTHROPIC_API_KEY=${config.apiKey || 'dummy'}`)}${border}
 ║    claude                                                    ║
 ║                                                              ║
-║  Add Google accounts:                                        ║
-║    npm run accounts                                          ║
-║                                                              ║
-║  Prerequisites (if no accounts configured):                  ║
-║    - Antigravity must be running                             ║
-║    - Have a chat panel open in Antigravity                   ║
-║                                                              ║
+${accountSection}
 ${environmentSection}
 ╚══════════════════════════════════════════════════════════════╝
   `);
 
     logger.success(`Server started successfully on port ${PORT}`);
+    if (!['127.0.0.1', 'localhost', '::1'].includes(HOST) && !config.webuiPassword) {
+        logger.warn('[Security] No WebUI password set: the WebUI only answers this machine. Set WEBUI_PASSWORD to use it from other devices. The /v1 API is not affected.');
+    }
     if (isDebug) {
         logger.warn('Running in DEVELOPER mode - verbose logs enabled');
     }

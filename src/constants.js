@@ -156,6 +156,11 @@ export const MAX_ACCOUNTS = config?.maxAccounts || 10; // From config or 10
 // Rate limit wait thresholds
 export const MAX_WAIT_BEFORE_ERROR_MS = config?.maxWaitBeforeErrorMs || 120000; // From config or 2 minutes
 
+// Streaming: how long to hold response headers for the first upstream event,
+// then how often to send an SSE ping until it comes (see utils/stream-response.js)
+export const STREAM_HEADER_GRACE_MS = config?.streamHeaderGraceMs || 10000; // 10 seconds
+export const STREAM_PING_INTERVAL_MS = config?.streamPingIntervalMs || 15000; // 15 seconds
+
 // Retry deduplication - prevents thundering herd on concurrent rate limits
 export const RATE_LIMIT_DEDUP_WINDOW_MS = config?.rateLimitDedupWindowMs || 2000; // 2 seconds
 export const RATE_LIMIT_STATE_RESET_MS = config?.rateLimitStateResetMs || 120000; // 2 minutes - reset consecutive429 after inactivity
@@ -215,6 +220,11 @@ export const GEMINI_SIGNATURE_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 
 // Cache TTL for model validation (5 minutes)
 export const MODEL_VALIDATION_CACHE_TTL_MS = 5 * 60 * 1000;
+
+// An account's saved model list older than this is not used to route requests (#420).
+// The background refresh renews lists every 30 minutes; a list this old means the
+// refresh keeps failing for that account, so the list may no longer be true.
+export const MODEL_LIST_MAX_AGE_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 /**
  * Get the model family from model name (dynamic detection, no hardcoded list).
@@ -281,7 +291,9 @@ export const OAUTH_REDIRECT_URI = `http://localhost:${OAUTH_CONFIG.callbackPort}
 // Reference: GitHub issue #76, CLIProxyAPI, gcli2api
 export const ANTIGRAVITY_SYSTEM_INSTRUCTION = `You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding.You are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.**Absolute paths only****Proactiveness**`;
 
-// Model fallback mapping - maps primary model to fallback when quota exhausted
+// Model fallback mapping - maps primary model to fallback when quota exhausted.
+// Only used while its target is still offered; otherwise getFallbackModel()
+// (src/fallback-config.js) derives one from the live model list.
 export const MODEL_FALLBACK_MAP = {
     'gemini-3.1-pro-high': 'claude-opus-4-6-thinking',
     'gemini-3.1-pro-low': 'claude-sonnet-4-6',
@@ -290,15 +302,23 @@ export const MODEL_FALLBACK_MAP = {
     'claude-sonnet-4-6': 'gemini-3-flash'
 };
 
-// Built-in model aliases mapped to canonical backend models
+// Static alias table, used ONLY when the live model list can't be fetched.
+// Normally aliases resolve against the account's live list
+// (src/cloudcode/model-resolver.js), so this table going stale is harmless.
 export const BUILTIN_MODEL_MAPPINGS = {
-    'claude-3-5-sonnet-20241022': 'claude-sonnet-4-6',
-    'claude-3-7-sonnet-20250219': 'claude-sonnet-4-6',
-    'claude-opus-5-5': 'claude-opus-4-6-thinking',
-    'claude-sonnet-5-5': 'claude-sonnet-4-6',
-    'claude-haiku-5-5': 'claude-sonnet-4-6',
-    'claude-opus-5': 'claude-opus-4-6-thinking',
-    'claude-sonnet-5': 'claude-sonnet-4-6'
+    'claude-3-5-sonnet-20241022': 'claude-sonnet-5-5-medium',
+    'claude-3-7-sonnet-20250219': 'claude-sonnet-5-5-medium',
+    'claude-opus-5-5': 'claude-opus-5-5-medium',
+    'claude-opus-5-5[1m]': 'claude-opus-5-5-medium',
+    'claude-sonnet-5-5': 'claude-sonnet-5-5-medium',
+    'claude-sonnet-5-5[1m]': 'claude-sonnet-5-5-medium',
+    'claude-haiku-5-5': 'claude-sonnet-5-5-low',
+    'claude-opus-5': 'claude-opus-5-5-medium',
+    'claude-opus-5[1m]': 'claude-opus-5-5-medium',
+    'claude-sonnet-5': 'claude-sonnet-5-5-low',
+    'claude-sonnet-5[1m]': 'claude-sonnet-5-5-low',
+    'claude-fable-5-2': 'claude-opus-5-5-high',
+    'claude-fable-5-2[1m]': 'claude-opus-5-5-high'
 };
 
 export const TEST_MODELS = {
@@ -312,11 +332,13 @@ export const DEFAULT_PRESETS = [
         config: {
             ANTHROPIC_AUTH_TOKEN: 'test',
             ANTHROPIC_BASE_URL: 'http://localhost:8080',
-            ANTHROPIC_MODEL: 'claude-opus-4-6-thinking',
-            ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-4-6-thinking',
-            ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-sonnet-4-6',
-            ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-sonnet-4-6',
-            CLAUDE_CODE_SUBAGENT_MODEL: 'claude-sonnet-4-6',
+            // Claude Code model names; resolved to the newest model the
+            // account offers (see src/cloudcode/model-resolver.js)
+            ANTHROPIC_MODEL: 'claude-opus-5-5',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-5-5',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-sonnet-5-5',
+            ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-5-5',
+            CLAUDE_CODE_SUBAGENT_MODEL: 'claude-sonnet-5-5',
             ENABLE_EXPERIMENTAL_MCP_CLI: 'true'
         }
     },
@@ -525,6 +547,7 @@ export default {
     GEMINI_SKIP_SIGNATURE,
     GEMINI_SIGNATURE_CACHE_TTL_MS,
     MODEL_VALIDATION_CACHE_TTL_MS,
+    MODEL_LIST_MAX_AGE_MS,
     getModelFamily,
     isThinkingModel,
     OAUTH_CONFIG,
