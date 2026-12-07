@@ -58,7 +58,6 @@ export function parseError(error: any): ParsedError {
     } else if (error.message.includes('PERMISSION_DENIED')) {
         errorType = 'permission_error';
         statusCode = 403;
-        errorMessage = errorMessage;
     }
 
     return { errorType, statusCode, errorMessage };

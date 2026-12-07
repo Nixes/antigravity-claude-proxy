@@ -357,7 +357,8 @@ export async function* streamSSEResponse(response, originalModel, requestContext
     }
 
     if (trailingTextSignature) {
-        cacheTrailingTextSignature(originalModel, requestContext, accumulatedText, trailingTextSignature);
+        // The client replays the footnotes as part of the answer text
+        cacheTrailingTextSignature(originalModel, requestContext, accumulatedText + footnotes, trailingTextSignature);
     }
 
     // Usage reporting: Google streams usageMetadata progressively; the

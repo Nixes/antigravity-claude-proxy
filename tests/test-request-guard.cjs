@@ -124,10 +124,11 @@ async function runTests() {
     test('API key and WebUI password checks use safeEqual, not ===/!==', () => {
         const fs = require('fs');
         const path = require('path');
-        const server = fs.readFileSync(path.join(__dirname, '../src/server.ts'), 'utf8');
+        const server = ['server.ts', 'controllers/models.controller.ts']
+            .map(file => fs.readFileSync(path.join(__dirname, '../src', file), 'utf8')).join('\n');
         const webui = fs.readFileSync(path.join(__dirname, '../src/webui/index.js'), 'utf8');
         assert(!/[!=]==\s*config\.apiKey/.test(server) && !/config\.apiKey\s*[!=]==/.test(server),
-            'src/server.ts compares config.apiKey with ===/!==');
+            'src/server.ts or models.controller.ts compares config.apiKey with ===/!==');
         assert(!/config\.webuiPassword\s*[!=]==/.test(webui) && !/[!=]==\s*config\.webuiPassword/.test(webui),
             'src/webui/index.js compares config.webuiPassword with ===/!==');
     });

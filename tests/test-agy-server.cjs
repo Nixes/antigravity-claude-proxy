@@ -48,7 +48,7 @@ const freePort = () => new Promise((resolve) => {
 
 async function startServer(args = [], env = {}) {
     const port = await freePort();
-    const child = spawn(process.execPath, ['--import', 'tsx', path.join(ROOT, 'src', 'index.js'), ...args], {
+    const child = spawn(process.execPath, ['--import', require('url').pathToFileURL(require.resolve('tsx/esm')).href, path.join(ROOT, 'src', 'index.js'), ...args], {
         cwd: TEMP, env: { ...ENV, ...env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe']
     });
     let log = '';

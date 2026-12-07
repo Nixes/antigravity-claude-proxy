@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
+import { createRequire } from 'module';
 import { dirname, join } from 'path';
 import { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync } from 'fs';
 import { spawn, exec } from 'child_process';
@@ -8,6 +9,11 @@ import net from 'net';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+
+// The server sources are TypeScript. Load tsx by absolute URL: a bare
+// `--import tsx` resolves from the current directory, which breaks `acc start`
+// anywhere outside the install folder.
+const TSX_LOADER = pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href;
 
 // Read package.json for version
 const packageJson = JSON.parse(
@@ -201,7 +207,7 @@ async function startServer() {
     // process.execPath: the Node binary running this CLI. Plain 'node' can resolve
     // to a version-manager shim (Volta, nvm-windows) that fails silently (#409).
     // --import tsx: the server sources are TypeScript.
-    const serverProcess = spawn(process.execPath, ['--import', 'tsx', serverScript, ...serverArgs], {
+    const serverProcess = spawn(process.execPath, ['--import', TSX_LOADER, serverScript, ...serverArgs], {
       stdio: 'inherit', // Show output in current terminal
       windowsHide: true,
       env: { ...process.env, PORT: port.toString() }
@@ -234,7 +240,7 @@ async function startServer() {
   }
 
   // Background mode - detached process (process.execPath, see foreground note)
-  const serverProcess = spawn(process.execPath, ['--import', 'tsx', serverScript, ...serverArgs], {
+  const serverProcess = spawn(process.execPath, ['--import', TSX_LOADER, serverScript, ...serverArgs], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,

@@ -239,12 +239,6 @@ export function convertGoogleToAnthropic(googleResponse: StandardResponse | any,
         }
     }
 
-    if (trailingTextSignature) {
-        const answerText = parts.filter(part => part.thought !== true && part.text !== undefined)
-            .map(part => part.text || '').join('');
-        cacheTrailingTextSignature(model, requestContext, answerText, trailingTextSignature);
-    }
-
     // The client declared Anthropic's server-side web_search tool: answer with
     // server_tool_use + web_search_tool_result blocks. Place them after any leading
     // thinking blocks and before synthesized text (canonical order).
@@ -275,6 +269,14 @@ export function convertGoogleToAnthropic(googleResponse: StandardResponse | any,
         } else {
             anthropicContent.push({ type: 'text', text: footnotes });
         }
+    }
+
+    // The client replays the footnotes as part of the answer text, so key the
+    // trailing signature on what it will send back
+    if (trailingTextSignature) {
+        const answerText = parts.filter(part => part.thought !== true && part.text !== undefined)
+            .map(part => part.text || '').join('');
+        cacheTrailingTextSignature(model, requestContext, answerText + footnotes, trailingTextSignature);
     }
 
     // Determine stop reason. Gemini reports finishReason STOP even when the reply
