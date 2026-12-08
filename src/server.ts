@@ -56,7 +56,10 @@ app.use(systemRouter);
 // The /v1 API is not touched by the guard.
 app.use(createRequestGuard({ getConfig: () => config, logger }));
 if (!isGuardEnabled(config)) {
-    logger.warn('[Security] The request guard is disabled (ALLOW_ONLY_ALLOWED_HOSTS=false): Host, Origin and remote-client checks are skipped on the WebUI and admin endpoints. Protect them with WEBUI_PASSWORD or your network.');
+    logger.warn('[Security] The request guard is disabled (ALLOW_ONLY_ALLOWED_HOSTS=false): Host, Origin and remote-client checks are skipped on the WebUI and admin endpoints.');
+    if (!config.webuiPassword) {
+        logger.warn('[Security] No WebUI password is set, so anyone who can reach this port can open the WebUI and change accounts and settings. Set WEBUI_PASSWORD or restrict the port at the network level.');
+    }
 }
 
 // CORS: the /v1 API stays open as before. The WebUI and admin endpoints only

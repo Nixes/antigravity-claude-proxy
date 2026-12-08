@@ -329,6 +329,20 @@ describe('request guard switch (ALLOW_ONLY_ALLOWED_HOSTS)', () => {
         }
     });
 
+    it('a recognised environment value wins over config.json', () => {
+        vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', 'true');
+        expect(guard.isGuardEnabled({ allowOnlyAllowedHosts: false })).toBe(true);
+        expect(run({ allowOnlyAllowedHosts: false }, { remote: '192.168.1.30' })).toBe(403);
+        vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', 'false');
+        expect(guard.isGuardEnabled({ allowOnlyAllowedHosts: true })).toBe(false);
+    });
+
+    it('an unrecognised environment value falls back to config.json', () => {
+        vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', 'maybe');
+        expect(guard.isGuardEnabled({ allowOnlyAllowedHosts: false })).toBe(false);
+        expect(guard.isGuardEnabled({})).toBe(true);
+    });
+
     it('config accepts only boolean false: other values leave the guard on', () => {
         expect(run({ allowOnlyAllowedHosts: 'false' as unknown as boolean }, { remote: '192.168.1.30' })).toBe(403);
     });

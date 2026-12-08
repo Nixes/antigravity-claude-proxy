@@ -32,15 +32,18 @@ const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1']);
 /**
  * False only when the operator explicitly switched the request guard off with
  * ALLOW_ONLY_ALLOWED_HOSTS=false (also 0, no, off) or
- * "allowOnlyAllowedHosts": false in config.json. Anything else, including an
- * unset or unrecognised value, leaves it on. Read on every request so a config
- * change applies without a restart.
+ * "allowOnlyAllowedHosts": false in config.json. A recognised environment value
+ * (true/1/yes/on or false/0/no/off) wins over config.json; anything else,
+ * including an unset or unrecognised value, falls back to config.json and then
+ * to on. Read on every request so a config change applies without a restart.
  * @param {Object} [cfg] - the live config object
  * @returns {boolean}
  */
 export function isGuardEnabled(cfg = {}) {
-    if (cfg?.allowOnlyAllowedHosts === false) return false;
-    return !/^(0|false|no|off)$/i.test(String(process.env.ALLOW_ONLY_ALLOWED_HOSTS ?? '').trim());
+    const fromEnv = String(process.env.ALLOW_ONLY_ALLOWED_HOSTS ?? '').trim().toLowerCase();
+    if (/^(0|false|no|off)$/.test(fromEnv)) return false;
+    if (/^(1|true|yes|on)$/.test(fromEnv)) return true;
+    return cfg?.allowOnlyAllowedHosts !== false;
 }
 
 /**
