@@ -282,69 +282,73 @@ describe('request guard', () => {
     });
 });
 
-describe('request guard switch (ALLOW_ONLY_ALLOWED_HOSTS)', () => {
-    const blocked: RunOptions[] = [
-        { host: 'proxy.lan:8080' },
+describe('allowed-hosts switch (ALLOW_ONLY_ALLOWED_HOSTS)', () => {
+    // Only the Host header check is switchable; these still fail with the switch off
+    const stillBlocked: RunOptions[] = [
         { origin: 'https://evil.example' },
         { remote: '192.168.1.30' }
     ];
+    const unlistedHost: RunOptions = { host: 'proxy.lan:8080' };
 
     afterEach(() => {
         vi.unstubAllEnvs();
     });
 
-    it('is on by default', () => {
-        for (const options of blocked) {
-            expect(run({}, options), JSON.stringify(options)).toBe(403);
-        }
-        expect(guard.isGuardEnabled({})).toBe(true);
+    it('is on by default: an unlisted Host header is refused', () => {
+        expect(run({}, unlistedHost)).toBe(403);
+        expect(guard.isHostCheckEnabled({})).toBe(true);
     });
 
-    it('is skipped when config.allowOnlyAllowedHosts is false', () => {
-        expect(guard.isGuardEnabled({ allowOnlyAllowedHosts: false })).toBe(false);
-        for (const options of blocked) {
-            expect(run({ allowOnlyAllowedHosts: false }, options), JSON.stringify(options)).toBe(200);
+    it('config.allowOnlyAllowedHosts=false accepts any Host header', () => {
+        expect(guard.isHostCheckEnabled({ allowOnlyAllowedHosts: false })).toBe(false);
+        expect(run({ allowOnlyAllowedHosts: false }, unlistedHost)).toBe(200);
+    });
+
+    it('switching it off leaves the Origin and remote-client checks in force', () => {
+        for (const options of stillBlocked) {
+            expect(run({ allowOnlyAllowedHosts: false }, options), JSON.stringify(options)).toBe(403);
         }
+        // with a password, a remote client passes the loopback rule and any Host is accepted
+        expect(run({ allowOnlyAllowedHosts: false, webuiPassword: 'x' }, { host: 'proxy.lan:8080', remote: '192.168.1.30' })).toBe(200);
+        // the browser's own origin still matches the Host it used
+        expect(run({ allowOnlyAllowedHosts: false, webuiPassword: 'x' }, { host: 'proxy.lan:8080', origin: 'http://proxy.lan:8080', remote: '192.168.1.30' })).toBe(200);
     });
 
     it('stays on when config.allowOnlyAllowedHosts is true', () => {
-        for (const options of blocked) {
-            expect(run({ allowOnlyAllowedHosts: true }, options), JSON.stringify(options)).toBe(403);
-        }
+        expect(run({ allowOnlyAllowedHosts: true }, unlistedHost)).toBe(403);
     });
 
-    it.each(['false', 'FALSE', '0', 'no', 'off'])('is skipped when ALLOW_ONLY_ALLOWED_HOSTS=%s', (value) => {
+    it.each(['false', 'FALSE', '0', 'no', 'off'])('ALLOW_ONLY_ALLOWED_HOSTS=%s accepts any Host header', (value) => {
         vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', value);
-        expect(guard.isGuardEnabled({})).toBe(false);
-        for (const options of blocked) {
-            expect(run({}, options), JSON.stringify(options)).toBe(200);
-        }
-    });
-
-    it.each(['', 'true', '1', 'yes', 'on', 'maybe'])('stays on when ALLOW_ONLY_ALLOWED_HOSTS=%j', (value) => {
-        vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', value);
-        expect(guard.isGuardEnabled({})).toBe(true);
-        for (const options of blocked) {
+        expect(guard.isHostCheckEnabled({})).toBe(false);
+        expect(run({}, unlistedHost)).toBe(200);
+        for (const options of stillBlocked) {
             expect(run({}, options), JSON.stringify(options)).toBe(403);
         }
+    });
+
+    it.each(['', 'true', '1', 'yes', 'on', 'maybe'])('ALLOW_ONLY_ALLOWED_HOSTS=%j leaves the Host check on', (value) => {
+        vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', value);
+        expect(guard.isHostCheckEnabled({})).toBe(true);
+        expect(run({}, unlistedHost)).toBe(403);
     });
 
     it('a recognised environment value wins over config.json', () => {
         vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', 'true');
-        expect(guard.isGuardEnabled({ allowOnlyAllowedHosts: false })).toBe(true);
-        expect(run({ allowOnlyAllowedHosts: false }, { remote: '192.168.1.30' })).toBe(403);
+        expect(guard.isHostCheckEnabled({ allowOnlyAllowedHosts: false })).toBe(true);
+        expect(run({ allowOnlyAllowedHosts: false }, unlistedHost)).toBe(403);
         vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', 'false');
-        expect(guard.isGuardEnabled({ allowOnlyAllowedHosts: true })).toBe(false);
+        expect(guard.isHostCheckEnabled({ allowOnlyAllowedHosts: true })).toBe(false);
     });
 
     it('an unrecognised environment value falls back to config.json', () => {
         vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', 'maybe');
-        expect(guard.isGuardEnabled({ allowOnlyAllowedHosts: false })).toBe(false);
-        expect(guard.isGuardEnabled({})).toBe(true);
+        expect(guard.isHostCheckEnabled({ allowOnlyAllowedHosts: false })).toBe(false);
+        expect(guard.isHostCheckEnabled({})).toBe(true);
     });
 
-    it('config accepts only boolean false: other values leave the guard on', () => {
-        expect(run({ allowOnlyAllowedHosts: 'false' as unknown as boolean }, { remote: '192.168.1.30' })).toBe(403);
+    it('config accepts only boolean false: other values leave the Host check on', () => {
+        expect(run({ allowOnlyAllowedHosts: 'false' as unknown as boolean }, unlistedHost)).toBe(403);
     });
 });
 
