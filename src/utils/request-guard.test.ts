@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Express } from 'express';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PRESETS } from '../constants.js';
 import * as claudeConfig from './claude-config.js';
 import * as guard from './request-guard.js';
@@ -22,6 +22,7 @@ interface GuardConfig {
     webuiPassword?: string;
     allowedHosts?: string | string[];
     corsOrigins?: string | string[];
+    disableRequestGuard?: boolean;
 }
 
 interface RunOptions {
@@ -278,6 +279,52 @@ describe('request guard', () => {
     it('Blocks cross-origin request to an upper-case admin path', () => {
         expect(run({}, { origin: 'https://evil.example', path: '/API/accounts', method: 'GET' })).toBe(403);
         expect(run({}, { origin: 'https://evil.example', path: '/account-limits/', method: 'GET' })).toBe(403);
+    });
+});
+
+describe('request guard switch (DISABLE_REQUEST_GUARD)', () => {
+    const blocked: RunOptions[] = [
+        { host: 'proxy.lan:8080' },
+        { origin: 'https://evil.example' },
+        { remote: '192.168.1.30' }
+    ];
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+    });
+
+    it('is on by default', () => {
+        for (const options of blocked) {
+            expect(run({}, options), JSON.stringify(options)).toBe(403);
+        }
+        expect(guard.isGuardDisabled({})).toBe(false);
+    });
+
+    it('is skipped when config.disableRequestGuard is true', () => {
+        for (const options of blocked) {
+            expect(run({ disableRequestGuard: true }, options), JSON.stringify(options)).toBe(200);
+        }
+    });
+
+    it.each(['true', 'TRUE', '1', 'yes', 'on'])('is skipped when DISABLE_REQUEST_GUARD=%s', (value) => {
+        vi.stubEnv('DISABLE_REQUEST_GUARD', value);
+        expect(guard.isGuardDisabled({})).toBe(true);
+        for (const options of blocked) {
+            expect(run({}, options), JSON.stringify(options)).toBe(200);
+        }
+    });
+
+    it.each(['', 'false', '0', 'no', 'off', 'maybe'])('stays on when DISABLE_REQUEST_GUARD=%j', (value) => {
+        vi.stubEnv('DISABLE_REQUEST_GUARD', value);
+        expect(guard.isGuardDisabled({})).toBe(false);
+        for (const options of blocked) {
+            expect(run({}, options), JSON.stringify(options)).toBe(403);
+        }
+    });
+
+    it('config accepts only boolean true: other values leave the guard on', () => {
+        expect(run({ disableRequestGuard: 'true' as unknown as boolean }, { remote: '192.168.1.30' })).toBe(403);
+        expect(run({ disableRequestGuard: false }, { remote: '192.168.1.30' })).toBe(403);
     });
 });
 

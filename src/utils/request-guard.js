@@ -17,12 +17,28 @@
  *    as Claude Code and curl send no Origin and are not affected.
  * 3. Remote clients: when no WebUI password is set, the WebUI API and admin
  *    endpoints only answer requests from this machine (loopback).
+ *
+ * The guard can be switched off with DISABLE_REQUEST_GUARD=true (or
+ * "disableRequestGuard": true in config.json) for deployments that control
+ * access another way, such as a trusted LAN, a container network or a reverse
+ * proxy. See isGuardDisabled.
  */
 
 import crypto from 'crypto';
 import net from 'net';
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1']);
+
+/**
+ * True when the operator switched the request guard off. Read on every request
+ * so a config change applies without a restart.
+ * @param {Object} [cfg] - the live config object
+ * @returns {boolean}
+ */
+export function isGuardDisabled(cfg = {}) {
+    if (cfg?.disableRequestGuard === true) return true;
+    return /^(1|true|yes|on)$/i.test(String(process.env.DISABLE_REQUEST_GUARD ?? '').trim());
+}
 
 /**
  * Paths that read or change proxy state, accounts or Claude Code settings.
@@ -148,6 +164,8 @@ export function createRequestGuard({ getConfig, logger, isProtected = isAdminPat
         if (!isProtected(req.path)) return next();
 
         const cfg = getConfig ? getConfig() : {};
+        if (isGuardDisabled(cfg)) return next();
+
         const allowedHosts = [...toList(cfg.allowedHosts), ...toList(process.env.ALLOWED_HOSTS)];
         const allowedOrigins = [...toList(cfg.corsOrigins), ...toList(process.env.CORS_ORIGINS)];
         const hostHeader = req.headers.host;

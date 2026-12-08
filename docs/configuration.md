@@ -17,6 +17,7 @@ The proxy supports the following environment variables:
 | `API_KEY` | Protect `/v1/*` API endpoints | - |
 | `WEBUI_PASSWORD` | Password-protect the web dashboard. Without it, the WebUI and its admin endpoints only answer requests from this machine (the `/v1` API is not affected) | - |
 | `ALLOWED_HOSTS` | Comma-separated hostnames the WebUI answers to besides `localhost` and IP addresses (e.g. `proxy.lan`) | - |
+| `DISABLE_REQUEST_GUARD` | Set to `true` to skip the Host, Origin and remote-client checks on the WebUI and admin endpoints (also `"disableRequestGuard": true` in `config.json`). Use it when access is controlled another way (trusted LAN, container network, reverse proxy). Keep `WEBUI_PASSWORD` set if the port is reachable by anyone you do not trust | `false` |
 | `CORS_ORIGINS` | Comma-separated browser origins allowed to call the WebUI API from another site | - |
 | `DEBUG` | Enable debug logging (`true`/`false`) | `false` |
 | `DEV_MODE` | Enable developer mode (`true`/`false`) | `false` |

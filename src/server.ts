@@ -14,7 +14,7 @@ import { config } from './config.js';
 import { REQUEST_BODY_LIMIT } from './constants.js';
 import { logger } from './utils/logger.js';
 import usageStats from './modules/usage-stats.js';
-import { createRequestGuard, isAdminPath, safeEqual, toList } from './utils/request-guard.js';
+import { createRequestGuard, isAdminPath, isGuardDisabled, safeEqual, toList } from './utils/request-guard.js';
 import { getBackend, onBackendLeft, overrideBackend, backendArgument, BACKENDS } from './backend.js';
 import * as agyBackend from './agy/index.js';
 
@@ -55,6 +55,9 @@ app.use(systemRouter);
 // password) access from other machines on the WebUI and admin endpoints.
 // The /v1 API is not touched by the guard.
 app.use(createRequestGuard({ getConfig: () => config, logger }));
+if (isGuardDisabled(config)) {
+    logger.warn('[Security] The request guard is disabled (DISABLE_REQUEST_GUARD): Host, Origin and remote-client checks are skipped on the WebUI and admin endpoints. Protect them with WEBUI_PASSWORD or your network.');
+}
 
 // CORS: the /v1 API stays open as before. The WebUI and admin endpoints only
 // allow origins listed in config.corsOrigins / CORS_ORIGINS; the WebUI is

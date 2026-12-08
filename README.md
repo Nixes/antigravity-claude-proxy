@@ -334,6 +334,7 @@ The proxy server can be configured using the following environment variables.
 | `ACCOUNT_STRATEGY` | Strategy for selecting an account (`sticky`, `round-robin`, `hybrid`). | `hybrid` |
 | `API_KEY` | Required API key to protect proxy endpoints. Recommended for public instances. | (None) |
 | `WEBUI_PASSWORD` | Password protection for the web UI. | (None) |
+| `DISABLE_REQUEST_GUARD` | Set to `true` to skip the Host, Origin and remote-client checks on the web UI and admin endpoints. Keep `WEBUI_PASSWORD` set unless access is controlled by your network. | `false` |
 | `DEBUG` | Set to `true` to enable debug logging. | `false` |
 | `DEV_MODE` | Set to `true` to enable development mode features and dev tools. | `false` |
 | `FORCE_GOOGLE_SEARCH`| Set to `true` to force Google Search grounding globally for compatible models. | `false` |
