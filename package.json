@@ -30,7 +30,7 @@
     "accounts:unban": "node src/cli/accounts.js unban",
     "backend": "node bin/cli.js backend",
     "agy": "node bin/cli.js agy",
-    "test": "node tests/run-all.cjs",
+    "test": "npm run test:unit && node tests/run-all.cjs",
     "test:signatures": "node tests/test-thinking-signatures.cjs",
     "test:multiturn": "node tests/test-multiturn-thinking-tools.cjs",
     "test:streaming": "node tests/test-multiturn-thinking-tools-streaming.cjs",
@@ -38,12 +38,8 @@
     "test:images": "node tests/test-images.cjs",
     "test:caching": "node tests/test-caching-streaming.cjs",
     "test:crossmodel": "node tests/test-cross-model-thinking.cjs",
-    "test:oauth": "node tests/test-oauth-no-browser.cjs",
     "test:emptyretry": "node tests/test-empty-response-retry.cjs",
-    "test:sanitizer": "node tests/test-schema-sanitizer.cjs",
-    "test:strategies": "node tests/test-strategies.cjs",
-    "test:cache-control": "node tests/test-cache-control.cjs",
-    "test:usage-stats": "node tests/test-usage-stats.js"
+    "test:cache-control": "node tests/test-cache-control.cjs"
   },
   "keywords": [
     "claude",

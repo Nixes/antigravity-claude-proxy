@@ -27,11 +27,10 @@ npm run accounts:list
 npm run accounts:verify
 npm run accounts:unban -- <email>     # clear a saved ToS ban mark
 
-npm test                             # requires server running on port 8080
-node tests/run-all.cjs <filter>      # run matching tests only
-node tests/test-strategies.cjs       # strategy unit tests (no server needed)
-node tests/test-agy-backend.cjs      # agy backend with a fake agy (no server needed; POSIX only)
-npm run test:unit                    # vitest unit tests (src/**/*.test.ts)
+npm run test:unit                    # vitest unit tests, next to the code (src/**/*.test.ts); no server needed
+npx vitest run src/agy               # one folder/file (agy tests use a fake agy; skipped on Windows)
+npm test                             # unit tests, then the live integration tests (needs a server with accounts on port 8080)
+node tests/run-all.cjs <filter>      # run matching live tests only
 ```
 
 ## Code style
