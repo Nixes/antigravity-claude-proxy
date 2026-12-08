@@ -17,12 +17,35 @@
  *    as Claude Code and curl send no Origin and are not affected.
  * 3. Remote clients: when no WebUI password is set, the WebUI API and admin
  *    endpoints only answer requests from this machine (loopback).
+ *
+ * Only check 1 (Host header) can be switched off, with
+ * ALLOW_ONLY_ALLOWED_HOSTS=false (or "allowOnlyAllowedHosts": false in
+ * config.json), so the WebUI can be reached by any hostname without listing it
+ * in ALLOWED_HOSTS. Checks 2 and 3 always apply. See isHostCheckEnabled.
  */
 
 import crypto from 'crypto';
 import net from 'net';
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1']);
+
+/**
+ * Whether the Host header check (check 1) runs. False only when the operator
+ * explicitly switched it off with ALLOW_ONLY_ALLOWED_HOSTS=false (also 0, no,
+ * off) or "allowOnlyAllowedHosts": false in config.json. A recognised
+ * environment value (true/1/yes/on or false/0/no/off) wins over config.json;
+ * anything else, including an unset or unrecognised value, falls back to
+ * config.json and then to on. Read on every request so a config change applies
+ * without a restart.
+ * @param {Object} [cfg] - the live config object
+ * @returns {boolean}
+ */
+export function isHostCheckEnabled(cfg = {}) {
+    const fromEnv = String(process.env.ALLOW_ONLY_ALLOWED_HOSTS ?? '').trim().toLowerCase();
+    if (/^(0|false|no|off)$/.test(fromEnv)) return false;
+    if (/^(1|true|yes|on)$/.test(fromEnv)) return true;
+    return cfg?.allowOnlyAllowedHosts !== false;
+}
 
 /**
  * Paths that read or change proxy state, accounts or Claude Code settings.
@@ -148,12 +171,13 @@ export function createRequestGuard({ getConfig, logger, isProtected = isAdminPat
         if (!isProtected(req.path)) return next();
 
         const cfg = getConfig ? getConfig() : {};
+
         const allowedHosts = [...toList(cfg.allowedHosts), ...toList(process.env.ALLOWED_HOSTS)];
         const allowedOrigins = [...toList(cfg.corsOrigins), ...toList(process.env.CORS_ORIGINS)];
         const hostHeader = req.headers.host;
 
         const parsedHost = parseHostHeader(hostHeader);
-        if (!parsedHost || !isAllowedHostname(parsedHost.hostname, allowedHosts)) {
+        if (isHostCheckEnabled(cfg) && (!parsedHost || !isAllowedHostname(parsedHost.hostname, allowedHosts))) {
             logger?.warn?.(`[Security] Blocked request with untrusted Host header: ${String(hostHeader).slice(0, 100)}`);
             return res.status(403).json({
                 status: 'error',

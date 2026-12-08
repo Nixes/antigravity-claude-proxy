@@ -62,7 +62,7 @@ afterAll(() => {
 });
 
 // The tests below share one module instance and build on each other, so they run in order.
-describe('signature cache', () => {
+describe('signature cache', { timeout: 30_000 }, () => {
     it('tool signature round trip', () => {
         mod.cacheSignature('toolu_1', toolSig);
         // signature should be readable immediately

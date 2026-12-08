@@ -334,6 +334,7 @@ The proxy server can be configured using the following environment variables.
 | `ACCOUNT_STRATEGY` | Strategy for selecting an account (`sticky`, `round-robin`, `hybrid`). | `hybrid` |
 | `API_KEY` | Required API key to protect proxy endpoints. Recommended for public instances. | (None) |
 | `WEBUI_PASSWORD` | Password protection for the web UI. | (None) |
+| `ALLOW_ONLY_ALLOWED_HOSTS` | Set to `false` to accept any Host header on the web UI and admin endpoints instead of only `localhost`, IP addresses and `ALLOWED_HOSTS`. The Origin check and the "remote machines need `WEBUI_PASSWORD`" rule still apply. | `true` |
 | `DEBUG` | Set to `true` to enable debug logging. | `false` |
 | `DEV_MODE` | Set to `true` to enable development mode features and dev tools. | `false` |
 | `FORCE_GOOGLE_SEARCH`| Set to `true` to force Google Search grounding globally for compatible models. | `false` |
@@ -349,6 +350,8 @@ The proxy server can be configured using the following environment variables.
 | `ANTIGRAVITY_SIGNATURE_CACHE_MAX_TOOL` | Maximum LRU entries kept in the tool signature cache. | `20000` |
 | `ANTIGRAVITY_SIGNATURE_CACHE_MAX_THINK` | Maximum LRU entries kept in the thinking-family signature cache. | `10000` |
 | `ANTIGRAVITY_DISABLE_THINKING_RECOVERY` | Set to `1` to skip synthetic tool-loop recovery message injection on Gemini models. | `0` |
+
+> **Note on the allowed-hosts check:** the Host header check (`ALLOWED_HOSTS`) on the web UI and admin endpoints offers very limited practical benefit and is not recommended to be relied on, since attackers are unlikely to come through a browser. It is only present because upstream has it, and can be switched off with `ALLOW_ONLY_ALLOWED_HOSTS=false`. Do not expose this proxy to an untrusted network. Restrict access at the network level instead (firewall, a private network, or binding the port to a single interface).
 
 ## agy Backend (Optional)
 
