@@ -25,7 +25,7 @@ describe('buildCloudCodeRequestFromStandard', () => {
     expect(payload.requestId.startsWith('agent-')).toBe(true);
   });
 
-  it('injects only the two Cloud Code Antigravity systemInstruction parts', () => {
+  it('injects only the Antigravity identity systemInstruction part by default (cloakMode strip)', () => {
     const stdReq = {
       model: 'test-model',
       contents: [{ role: 'user' as const, parts: [{ text: 'hi' }] }],
@@ -33,16 +33,54 @@ describe('buildCloudCodeRequestFromStandard', () => {
       systemInstruction: { parts: [{ text: 'user prompt' }] }
     };
     const payload = buildCloudCodeRequestFromStandard(stdReq, 'project-123', 'test@test.com');
-    expect(payload.request.systemInstruction?.parts).toHaveLength(2);
+    expect(payload.request.systemInstruction?.parts).toHaveLength(1);
     expect(payload.request.systemInstruction?.parts[0].text).toBe(ANTIGRAVITY_SYSTEM_INSTRUCTION);
-    expect(payload.request.systemInstruction?.parts[1].text).toContain(ANTIGRAVITY_SYSTEM_INSTRUCTION);
   });
 
-  it('uses only the two Antigravity system parts when StandardRequest has no systemInstruction', () => {
+  it('uses only the Antigravity identity part when StandardRequest has no systemInstruction', () => {
     const stdReq = { model: 'test-model', contents: [], generationConfig: {} };
     const payload = buildCloudCodeRequestFromStandard(stdReq, 'project-123', 'test@test.com');
-    expect(payload.request.systemInstruction?.parts).toHaveLength(2);
+    expect(payload.request.systemInstruction?.parts).toHaveLength(1);
     expect(payload.request.contents).toEqual([]);
+  });
+
+  describe('ANTIGRAVITY_CLOAK_MODE', () => {
+    const stdReq = {
+      model: 'test-model',
+      contents: [{ role: 'user' as const, parts: [{ text: 'hi' }] }],
+      generationConfig: {}
+    };
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('legacy keeps the [ignore] wrapper part', () => {
+      vi.stubEnv('ANTIGRAVITY_CLOAK_MODE', 'legacy');
+      const payload = buildCloudCodeRequestFromStandard(stdReq, 'project-123', 'test@test.com');
+      expect(payload.request.systemInstruction?.parts).toHaveLength(2);
+      expect(payload.request.systemInstruction?.parts[1].text).toContain(`[ignore]${ANTIGRAVITY_SYSTEM_INSTRUCTION}[/ignore]`);
+    });
+
+    it('neutral replaces the identity sentence with a generic one', () => {
+      vi.stubEnv('ANTIGRAVITY_CLOAK_MODE', 'neutral');
+      const payload = buildCloudCodeRequestFromStandard(stdReq, 'project-123', 'test@test.com');
+      expect(payload.request.systemInstruction?.parts).toHaveLength(1);
+      expect(payload.request.systemInstruction?.parts[0].text).not.toContain(ANTIGRAVITY_SYSTEM_INSTRUCTION);
+    });
+
+    it('none sends no systemInstruction', () => {
+      vi.stubEnv('ANTIGRAVITY_CLOAK_MODE', 'none');
+      const payload = buildCloudCodeRequestFromStandard(stdReq, 'project-123', 'test@test.com');
+      expect(payload.request.systemInstruction).toBeUndefined();
+    });
+
+    it('falls back to strip for an unknown mode', () => {
+      vi.stubEnv('ANTIGRAVITY_CLOAK_MODE', 'bogus');
+      const payload = buildCloudCodeRequestFromStandard(stdReq, 'project-123', 'test@test.com');
+      expect(payload.request.systemInstruction?.parts).toHaveLength(1);
+      expect(payload.request.systemInstruction?.parts[0].text).toBe(ANTIGRAVITY_SYSTEM_INSTRUCTION);
+    });
   });
 
   it('sets request.sessionId from deriveSessionId before prepending <system-instructions>', () => {

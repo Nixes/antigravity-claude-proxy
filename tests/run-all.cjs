@@ -2,7 +2,9 @@
 /**
  * Test Runner
  *
- * Runs all tests in sequence and reports results.
+ * Runs the live-server integration tests in sequence and reports results.
+ * They need a running proxy with real accounts. Offline unit tests live next to
+ * the code as .test.ts files under src and run with `npm run test:unit`.
  * Usage: node tests/run-all.cjs
  */
 const { spawn } = require('child_process');
@@ -21,9 +23,6 @@ process.once('exit', () => {
 });
 
 const tests = [
-    { name: 'Account Selection Strategies', file: 'test-strategies.cjs' },
-    { name: 'Session Manager', file: 'test-session-manager.cjs' },
-    { name: 'Signature Cache', file: 'test-signature-cache.cjs' },
     { name: 'Cache Control Stripping', file: 'test-cache-control.cjs' },
     { name: 'Thinking Signatures', file: 'test-thinking-signatures.cjs' },
     { name: 'Multi-turn Tools (Non-Streaming)', file: 'test-multiturn-thinking-tools.cjs' },
@@ -32,20 +31,13 @@ const tests = [
     { name: 'Image Support', file: 'test-images.cjs' },
     { name: 'Prompt Caching', file: 'test-caching-streaming.cjs' },
     { name: 'Cross-Model Thinking', file: 'test-cross-model-thinking.cjs' },
-    { name: 'OAuth No-Browser Mode', file: 'test-oauth-no-browser.cjs' },
-    { name: 'Empty Response Retry', file: 'test-empty-response-retry.cjs' },
-    { name: 'Schema Sanitizer', file: 'test-schema-sanitizer.cjs' },
-    { name: 'Streaming Whitespace', file: 'test-streaming-whitespace.cjs' },
-    { name: '403 Account Rotation (Unit)', file: 'test-403-account-rotation.cjs' },
-    { name: '403 Account Rotation (Integration)', file: 'test-403-integration.cjs' },
-    { name: 'Version Detection', file: 'test-version-detection.js' },
-    { name: 'Usage Stats & Model Mapping', file: 'test-usage-stats.js' }
+    { name: 'Empty Response Retry', file: 'test-empty-response-retry.cjs' }
 ];
 
 async function runTest(test) {
     return new Promise((resolve) => {
         const testPath = path.join(__dirname, test.file);
-        const child = spawn('node', [testPath], {
+        const child = spawn(process.execPath, ['--import', 'tsx', testPath], {
             stdio: 'inherit',
             // Unit tests must never write into the real persisted signature store.
             env: { ...process.env, ANTIGRAVITY_SIGNATURE_STORE: SIGNATURE_STORE_FOR_TESTS }

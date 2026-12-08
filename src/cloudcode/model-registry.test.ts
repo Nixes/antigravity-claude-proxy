@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { getModelFamily, isThinkingModel, GEMINI_MAX_OUTPUT_TOKENS } from '../constants.js';
 import { clearModelRegistry, getRegisteredModel } from './model-registry.js';
-import { listModels, isValidModel, getModelQuotas } from './model-api.js';
+import { listModels, retrieveModel, compareModelIds, isValidModel, getModelQuotas } from './model-api.js';
 import { buildCloudCodeRequest, buildHeaders } from './request-builder.js';
 import { convertAnthropicToGoogle } from '../format/request-converter.js';
 import { streamSSEResponse } from './sse-streamer.js';
@@ -14,6 +14,7 @@ const FIXTURE = {
         'gemini-3.8-flash-tiered': {
             supportsThinking: true,
             thinkingBudget: -1,
+            maxTokens: 1048576,
             maxOutputTokens: 65536,
             apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
             modelProvider: 'MODEL_PROVIDER_GOOGLE',
@@ -22,6 +23,7 @@ const FIXTURE = {
         'claude-sonnet-5-5-low': {
             displayName: 'Claude Sonnet 5.5 (Low)',
             supportsThinking: true,
+            maxTokens: 1000000,
             maxOutputTokens: 128000,
             apiProvider: 'API_PROVIDER_ANTHROPIC_VERTEX',
             modelProvider: 'MODEL_PROVIDER_ANTHROPIC'
@@ -137,6 +139,59 @@ describe('Model Registry & Routing', () => {
         const byId = Object.fromEntries(listing.data.map((m: { id: string; description: string }) => [m.id, m.description]));
         expect(byId[CODENAME]).toBe('Fixture Codename Model');
         expect(byId['gemini-3.8-flash-tiered']).toBe('gemini-3.8-flash-tiered');
+    });
+
+    it('sorts /v1/models by model line, then variant', async () => {
+        const listing = await listModels('fake-token');
+        expect(listing.data.map((m: { id: string }) => m.id)).toEqual(['claude-sonnet-5-5-low', CODENAME, 'gemini-3.8-flash-tiered']);
+        expect(listing.has_more).toBe(false);
+        expect(listing.first_id).toBe('claude-sonnet-5-5-low');
+        expect(listing.last_id).toBe('gemini-3.8-flash-tiered');
+    });
+
+    it('compareModelIds orders versions naturally and variants by tier', () => {
+        // Ids as Cloud Code reported them for a free-tier account (Dec 2026), shuffled
+        const ids = ['gemini-4-hydrogen-sonar', 'gemini-4-hydrogen-tiered-high', 'gemini-4-hydrogen-tiered-xhigh',
+            'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-xhigh', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen-high',
+            'gemini-3.8-flash-tiered', 'gemini-4-hydrogen-low', 'claude-opus-5-5', 'gemini-10-flash'];
+        expect([...ids].sort(compareModelIds)).toEqual([
+            'claude-opus-5-5',
+            'gemini-3.5-flash-lite',
+            'gemini-3.8-flash-tiered',
+            'gemini-4-hydrogen-low', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh',
+            'gemini-4-hydrogen-tiered-high', 'gemini-4-hydrogen-tiered-xhigh', 'gemini-4-hydrogen-sonar',
+            'gemini-10-flash'
+        ]);
+    });
+
+    it('reports the token limits Cloud Code gives (Anthropic field names)', async () => {
+        const listing = await listModels('fake-token');
+        const byId = Object.fromEntries(listing.data.map((m: { id: string }) => [m.id, m]));
+        expect(byId['gemini-3.8-flash-tiered'].max_input_tokens).toBe(1048576);
+        expect(byId['gemini-3.8-flash-tiered'].max_tokens).toBe(65536);
+        expect(byId['claude-sonnet-5-5-low'].max_input_tokens).toBe(1000000);
+        expect(byId['claude-sonnet-5-5-low'].max_tokens).toBe(128000);
+        expect(byId['claude-sonnet-5-5-low'].type).toBe('model');
+        expect(byId['claude-sonnet-5-5-low'].display_name).toBe('Claude Sonnet 5.5 (Low)');
+        expect(Number.isNaN(Date.parse(byId['claude-sonnet-5-5-low'].created_at))).toBe(false);
+    });
+
+    it('leaves out a limit Cloud Code does not report instead of guessing', async () => {
+        const listing = await listModels('fake-token');
+        const entry = listing.data.find((m: { id: string }) => m.id === CODENAME);
+        expect('max_input_tokens' in entry).toBe(false);
+        expect(entry.max_tokens).toBe(65536);
+    });
+
+    it('retrieveModel returns one model with its limits, null when not offered', async () => {
+        const model = await retrieveModel('fake-token', 'gemini-3.8-flash-tiered');
+        expect(model.id).toBe('gemini-3.8-flash-tiered');
+        expect(model.max_input_tokens).toBe(1048576);
+        // hidden-but-supported ids are found
+        expect((await retrieveModel('fake-token', 'gemini-2.5-pro')).id).toBe('gemini-2.5-pro');
+        expect(await retrieveModel('fake-token', 'gemini-4-argon')).toBeNull();
+        expect(await retrieveModel('fake-token', 'tab_flash_lite_preview')).toBeNull();
+        expect(await retrieveModel('fake-token', 'gpt-oss-120b-medium')).toBeNull();
     });
 
     it('resolves codename family, thinking support, and excludes non-agent/non-Gemini ids', async () => {

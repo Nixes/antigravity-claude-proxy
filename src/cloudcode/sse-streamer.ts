@@ -8,8 +8,13 @@
 import crypto from 'crypto';
 import { MIN_SIGNATURE_LENGTH, getModelFamily } from '../constants.js';
 import { EmptyResponseError } from '../errors.js';
-import { cacheSignature, cacheThinkingSignature } from '../format/signature-cache.js';
+import { cacheSignature, cacheThinkingSignature, cacheTrailingTextSignature } from '../format/signature-cache.js';
 import { formatGroundingFootnotes, GroundingMetadata } from '../format/grounding-formatter.js';
+import {
+    mergeGroundingMetadata,
+    resolveGroundingMetadataUrls,
+    buildWebSearchBlocks
+} from '../format/response-converter.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -19,7 +24,7 @@ import { logger } from '../utils/logger.js';
  * @param {string} originalModel - The original model name
  * @yields {Object} Anthropic-format SSE events
  */
-export async function* streamSSEResponse(response, originalModel) {
+export async function* streamSSEResponse(response, originalModel, requestContext = {}) {
     const messageId = `msg_${crypto.randomBytes(16).toString('hex')}`;
     let hasEmittedStart = false;
     let blockIndex = 0;
@@ -29,6 +34,8 @@ export async function* streamSSEResponse(response, originalModel) {
     let outputTokens = 0;
     let cacheReadTokens = 0;
     let stopReason = null;
+    let trailingTextSignature = '';
+    let accumulatedText = '';
     let groundingMetadata: GroundingMetadata | undefined;
 
     const reader = response.body.getReader();
@@ -66,10 +73,6 @@ export async function* streamSSEResponse(response, originalModel) {
                 const firstCandidate = candidates[0] || {};
                 const content = firstCandidate.content || {};
                 const parts = content.parts || [];
-
-                if (firstCandidate.groundingMetadata) {
-                    groundingMetadata = firstCandidate.groundingMetadata;
-                }
 
                 // Emit message_start on first data
                 // Note: input_tokens = promptTokenCount - cachedContentTokenCount (Antigravity includes cached in total)
@@ -130,10 +133,14 @@ export async function* streamSSEResponse(response, originalModel) {
                         };
 
                     } else if (part.text !== undefined) {
+                        if (part.thoughtSignature && part.thoughtSignature.length >= MIN_SIGNATURE_LENGTH) {
+                            trailingTextSignature = part.thoughtSignature;
+                        }
                         // Skip empty text parts (but preserve whitespace-only chunks for proper spacing)
                         if (part.text === '') {
                             continue;
                         }
+                        accumulatedText += part.text;
 
                         // Handle regular text
                         if (currentBlockType !== 'text') {
@@ -252,6 +259,11 @@ export async function* streamSSEResponse(response, originalModel) {
                     }
                 }
 
+                // Merge progressive Google Search grounding metadata when present
+                if (firstCandidate.groundingMetadata) {
+                    groundingMetadata = mergeGroundingMetadata(groundingMetadata, firstCandidate.groundingMetadata);
+                }
+
                 // Check finish reason (only if not already set by tool_use)
                 if (firstCandidate.finishReason && !stopReason) {
                     if (firstCandidate.finishReason === 'MAX_TOKENS') {
@@ -282,12 +294,54 @@ export async function* streamSSEResponse(response, originalModel) {
                 };
             }
             yield { type: 'content_block_stop', index: blockIndex };
+            blockIndex++;
+            currentBlockType = null;
+        }
+
+        // Resolve Vertex redirect links to their real URLs (sources and web search results)
+        if (groundingMetadata) {
+            groundingMetadata = await resolveGroundingMetadataUrls(groundingMetadata);
+        }
+
+        // Emit Anthropic server_tool_use + web_search_tool_result blocks for Google Search
+        // grounding when the client declared the server-side web_search tool
+        if (groundingMetadata && requestContext.webSearch === true) {
+            const [serverToolUse, toolResult] = buildWebSearchBlocks(groundingMetadata);
+            if (serverToolUse && toolResult) {
+                yield {
+                    type: 'content_block_start',
+                    index: blockIndex,
+                    content_block: {
+                        ...serverToolUse,
+                        input: {}
+                    }
+                };
+                yield {
+                    type: 'content_block_delta',
+                    index: blockIndex,
+                    delta: {
+                        type: 'input_json_delta',
+                        partial_json: JSON.stringify(serverToolUse.input)
+                    }
+                };
+                yield { type: 'content_block_stop', index: blockIndex };
+                blockIndex++;
+
+                yield {
+                    type: 'content_block_start',
+                    index: blockIndex,
+                    content_block: toolResult
+                };
+                yield { type: 'content_block_stop', index: blockIndex };
+                blockIndex++;
+            }
         }
     }
 
-    const footnotes = formatGroundingFootnotes(groundingMetadata);
+    // Append grounding footnotes (sources) as a trailing text block, for searches
+    // injected by the google_search flag (web_search requests got blocks above)
+    const footnotes = requestContext.webSearch === true ? '' : formatGroundingFootnotes(groundingMetadata);
     if (footnotes) {
-        blockIndex++;
         yield {
             type: 'content_block_start',
             index: blockIndex,
@@ -299,9 +353,22 @@ export async function* streamSSEResponse(response, originalModel) {
             delta: { type: 'text_delta', text: footnotes }
         };
         yield { type: 'content_block_stop', index: blockIndex };
+        blockIndex++;
     }
 
-    // Emit message_delta and message_stop (final usageMetadata is authoritative)
+    if (trailingTextSignature) {
+        // The client replays the footnotes as part of the answer text
+        cacheTrailingTextSignature(originalModel, requestContext, accumulatedText + footnotes, trailingTextSignature);
+    }
+
+    // Usage reporting: Google streams usageMetadata progressively; the
+    // early chunks carry an interim promptTokenCount and no
+    // cachedContentTokenCount yet. message_start therefore latches an
+    // inflated input_tokens (the nearly-full prompt minus zero cache) whenever
+    // the request is served mostly from cache. The final usageMetadata is
+    // authoritative, so correct input_tokens here: clients that take the last
+    // non-zero value (or read message_delta.usage.input_tokens) then see the
+    // true uncached input instead of a phantom near-100%-of-prompt figure.
     yield {
         type: 'message_delta',
         delta: { stop_reason: stopReason || 'end_turn', stop_sequence: null },

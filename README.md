@@ -85,7 +85,7 @@ antigravity-claude-proxy start
 ### Option 2: Clone Repository
 
 ```bash
-git clone https://github.com/badri-s2001/antigravity-claude-proxy.git
+git clone https://github.com/badrisnarayanan/antigravity-claude-proxy.git
 cd antigravity-claude-proxy
 npm install
 npm start
@@ -200,11 +200,11 @@ Add this configuration:
   "env": {
     "ANTHROPIC_AUTH_TOKEN": "test",
     "ANTHROPIC_BASE_URL": "http://localhost:8080",
-    "ANTHROPIC_MODEL": "claude-opus-4-6-thinking",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-4-6-thinking",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-4-6",
-    "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-4-6",
+    "ANTHROPIC_MODEL": "claude-opus-5-5",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "claude-sonnet-5-5",
     "ENABLE_EXPERIMENTAL_MCP_CLI": "true"
   }
 }
@@ -350,12 +350,27 @@ The proxy server can be configured using the following environment variables.
 | `ANTIGRAVITY_SIGNATURE_CACHE_MAX_THINK` | Maximum LRU entries kept in the thinking-family signature cache. | `10000` |
 | `ANTIGRAVITY_DISABLE_THINKING_RECOVERY` | Set to `1` to skip synthetic tool-loop recovery message injection on Gemini models. | `0` |
 
+## agy Backend (Optional)
+
+Instead of Cloud Code and the account pool, the proxy can answer through Google's Antigravity CLI with a single account. It is off by default.
+
+```bash
+acc backend agy
+```
+
+```bash
+acc agy login
+```
+
+In the dashboard, use the **Cloud Code / agy** switch in the top bar and sign in on the **Accounts** page. Switch back with `acc backend cloudcode`. The pages then show the agy account, its quota and its models, and **Settings > Claude CLI** offers an agy preset. Read [agy Backend](docs/agy-backend.md) first: it adds to the risk of a ban and has limits of its own.
+
 ---
 
 ## Documentation
 
 - [Available Models](docs/models.md)
 - [Multi-Account Load Balancing](docs/load-balancing.md)
+- [agy Backend (Antigravity CLI)](docs/agy-backend.md)
 - [Web Management Console](docs/web-console.md)
 - [Advanced Configuration](docs/configuration.md)
 - [macOS Menu Bar App](docs/menubar-app.md)

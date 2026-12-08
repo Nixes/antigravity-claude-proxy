@@ -14,10 +14,13 @@ import { config } from './config.js';
 import { REQUEST_BODY_LIMIT } from './constants.js';
 import { logger } from './utils/logger.js';
 import usageStats from './modules/usage-stats.js';
+import { createRequestGuard, isAdminPath, safeEqual, toList } from './utils/request-guard.js';
+import { getBackend, onBackendLeft, overrideBackend, backendArgument, BACKENDS } from './backend.js';
+import * as agyBackend from './agy/index.js';
 
 // Import shared state (re-exported for index.js compatibility)
-import { accountManager, FALLBACK_ENABLED, ensureInitialized } from './server-state.js';
-export { accountManager };
+import { accountManager, warmUp } from './server-state.js';
+export { accountManager, warmUp };
 
 // Import controllers
 import systemRouter from './controllers/system.controller.js';
@@ -29,6 +32,16 @@ import openaiRouter from './controllers/openai.controller.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const BACKEND_FLAG = backendArgument(process.argv.slice(2));
+if (BACKEND_FLAG !== null) {
+    if (BACKENDS.includes(BACKEND_FLAG)) overrideBackend(BACKEND_FLAG);
+    else logger.warn(`[Startup] Unknown backend "${BACKEND_FLAG}". Valid options: ${BACKENDS.join(', ')}.`);
+}
+onBackendLeft((previous: string) => {
+    if (previous === 'agy') agyBackend.retire();
+});
+process.once('exit', () => agyBackend.shutdown());
+
 const app = express();
 
 // Disable x-powered-by header for security
@@ -38,7 +51,23 @@ app.disable('x-powered-by');
 app.use(systemRouter);
 
 // Middleware
-app.use(cors());
+// Block DNS rebinding, cross-origin browser requests and (without a WebUI
+// password) access from other machines on the WebUI and admin endpoints.
+// The /v1 API is not touched by the guard.
+app.use(createRequestGuard({ getConfig: () => config, logger }));
+
+// CORS: the /v1 API stays open as before. The WebUI and admin endpoints only
+// allow origins listed in config.corsOrigins / CORS_ORIGINS; the WebUI is
+// served from this server, so it never needs CORS itself.
+const openCors = cors();
+const adminCors = cors({
+    origin: (origin, callback) => {
+        const allowed = [...toList(config.corsOrigins), ...toList(process.env.CORS_ORIGINS)]
+            .map((o: string) => o.replace(/\/+$/, '').toLowerCase());
+        callback(null, Boolean(origin) && allowed.includes(String(origin).toLowerCase()));
+    }
+});
+app.use((req, res, next) => (isAdminPath(req.path) ? adminCors : openCors)(req, res, next));
 app.use(express.json({ limit: REQUEST_BODY_LIMIT }));
 // Express 5 leaves req.body undefined when no body was parsed (Express 4 set {}).
 // Keep the old behavior so controllers and WebUI handlers can destructure req.body safely.
@@ -64,7 +93,7 @@ app.use('/v1', (req, res, next) => {
         providedKey = xApiKey;
     }
 
-    if (!providedKey || providedKey !== config.apiKey) {
+    if (!providedKey || !safeEqual(providedKey, String(config.apiKey))) {
         logger.warn(`[API] Unauthorized request from ${req.ip}, invalid API key`);
         return res.status(401).json({
             type: 'error',

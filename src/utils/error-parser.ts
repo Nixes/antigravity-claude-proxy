@@ -12,7 +12,22 @@ export function parseError(error: any): ParsedError {
     let statusCode = 500;
     let errorMessage = error.message;
 
-    if (error.message.includes('401') || error.message.includes('UNAUTHENTICATED')) {
+    if (error.anthropic) {
+        // The agy backend says itself what the client should see.
+        return { ...error.anthropic, errorMessage };
+    }
+
+    if (error.message.startsWith('Network error:')) {
+        // Couldn't reach Google at all (#384). Not a quota problem, so don't say it is.
+        errorType = 'api_error';
+        statusCode = 503;
+    } else if (error.message.startsWith('AUTH_NETWORK_ERROR:')) {
+        // The token refresh before the request couldn't reach Google (#384)
+        errorType = 'api_error';
+        statusCode = 503;
+        const detail = error.message.slice('AUTH_NETWORK_ERROR:'.length).trim();
+        errorMessage = `Network error: could not reach Google to refresh the account token (${detail}). Check your internet connection or proxy settings.`;
+    } else if (error.message.includes('401') || error.message.includes('UNAUTHENTICATED')) {
         errorType = 'authentication_error';
         statusCode = 401;
         errorMessage = 'Authentication failed. Make sure Antigravity is running with a valid token.';
@@ -43,7 +58,6 @@ export function parseError(error: any): ParsedError {
     } else if (error.message.includes('PERMISSION_DENIED')) {
         errorType = 'permission_error';
         statusCode = 403;
-        errorMessage = errorMessage;
     }
 
     return { errorType, statusCode, errorMessage };

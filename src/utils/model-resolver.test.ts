@@ -10,8 +10,8 @@ describe('resolveModelId', () => {
     });
 
     it('resolves built-in legacy aliases when no user mapping matches', () => {
-        expect(resolveModelId('claude-opus-5-5')).toBe('claude-opus-4-6-thinking');
-        expect(resolveModelId('claude-sonnet-5-5', {})).toBe('claude-sonnet-4-6');
+        expect(resolveModelId('claude-opus-5-5')).toBe('claude-opus-5-5-medium');
+        expect(resolveModelId('claude-sonnet-5-5', {})).toBe('claude-sonnet-5-5-medium');
     });
 
     it('returns unmapped model IDs unchanged', () => {

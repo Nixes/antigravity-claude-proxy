@@ -1,7 +1,13 @@
 import { Router } from 'express';
-import { accountManager, ensureInitialized } from '../server-state.js';
+import { accountManager, accountQuotaReporter, ensureInitialized } from '../server-state.js';
 import { formatDuration } from '../utils/helpers.js';
-import { getModelQuotas, getSubscriptionTier } from '../cloudcode/index.js';
+import { getModelQuotas } from '../cloudcode/index.js';
+import { refreshAccountQuota } from '../account-manager/model-catalog.js';
+import { isBanned, BANNED_REASON } from '../account-manager/rate-limits.js';
+import { isBanError } from '../cloudcode/rate-limit-state.js';
+import { createFreshCache } from '../utils/fresh-cache.js';
+import { getBackend } from '../backend.js';
+import { getStatus as getAgyStatus } from '../agy/account.js';
 import { forceRefresh } from '../auth/token-extractor.js';
 import { clearAllSignatureCaches } from '../format/signature-cache.js';
 import { config } from '../config.js';
@@ -9,6 +15,42 @@ import usageStats from '../modules/usage-stats.js';
 import { logger } from '../utils/logger.js';
 
 const adminRouter = Router();
+
+// Quotas shown by /health: reused for 5 minutes, and a ?refresh=true waits 60 s since the last read
+const HEALTH_QUOTA_TTL_MS = 5 * 60 * 1000;
+const HEALTH_QUOTA_REFRESH_MIN_MS = 60 * 1000;
+const healthQuotas = createFreshCache({
+    ttlMs: HEALTH_QUOTA_TTL_MS,
+    minRefreshMs: HEALTH_QUOTA_REFRESH_MIN_MS,
+    isFailure: (result: { error?: string }) => result.error !== undefined
+});
+
+/** One account's model quotas as /health lists them, or its error */
+async function loadHealthQuotas(account: any): Promise<{ models?: Record<string, unknown>; error?: string }> {
+    try {
+        const token = await accountManager.getTokenForAccount(account);
+        const projectId = account.subscription?.projectId || null;
+        const quotas = await getModelQuotas(token, projectId);
+
+        // Format quotas for readability
+        const models: Record<string, unknown> = {};
+        for (const [modelId, info] of Object.entries(quotas) as Array<[string, any]>) {
+            models[modelId] = {
+                remaining: info.remainingFraction !== null ? `${Math.round(info.remainingFraction * 100)}%` : 'N/A',
+                remainingFraction: info.remainingFraction,
+                resetTime: info.resetTime || null
+            };
+        }
+        return { models };
+    } catch (error: any) {
+        // Google refused with its ToS ban message: mark the account, as a chat request would
+        if (isBanError(error)) {
+            accountManager.markInvalid(account.email, BANNED_REASON);
+            return { error: BANNED_REASON };
+        }
+        return { error: error.message };
+    }
+}
 
 /**
  * Test endpoint - Clear all signature caches (in-memory + persisted store)
@@ -26,12 +68,25 @@ adminRouter.post('/test/clear-signature-cache', (req, res) => {
  */
 adminRouter.get('/health', async (req, res) => {
     try {
+        if (getBackend() === 'agy') {
+            const agy = await getAgyStatus();
+            const ready = agy.installed && agy.signedIn !== false;
+            return res.status(ready ? 200 : 503).json({
+                status: ready ? 'ok' : 'error',
+                backend: 'agy',
+                timestamp: new Date().toISOString(),
+                agy
+            });
+        }
+
         await ensureInitialized();
         const start = Date.now();
 
         // Get high-level status first
         const status = accountManager.getStatus();
         const allAccounts = accountManager.getAllAccounts();
+
+        const forceRefresh = req.query.refresh === 'true';
 
         // Fetch quotas for each account in parallel to get detailed model info
         const accountDetails = await Promise.allSettled(
@@ -53,44 +108,29 @@ adminRouter.get('/health', async (req, res) => {
 
                 // Skip invalid accounts for quota check
                 if (account.isInvalid) {
-                    const isBanned = account.invalidReason?.toLowerCase().includes('banned') || 
-                                     account.invalidReason?.toLowerCase().includes('terms of service');
                     return {
                         ...baseInfo,
-                        status: isBanned ? 'banned' : 'invalid',
+                        status: isBanned(account) ? 'banned' : 'invalid',
                         error: account.invalidReason,
                         models: {}
                     };
                 }
 
-                try {
-                    const token = await accountManager.getTokenForAccount(account);
-                    const projectId = account.subscription?.projectId || null;
-                    const quotas = await getModelQuotas(token, projectId);
-
-                    // Format quotas for readability
-                    const formattedQuotas = {};
-                    for (const [modelId, info] of Object.entries(quotas)) {
-                        formattedQuotas[modelId] = {
-                            remaining: info.remainingFraction !== null ? `${Math.round(info.remainingFraction * 100)}%` : 'N/A',
-                            remainingFraction: info.remainingFraction,
-                            resetTime: info.resetTime || null
-                        };
-                    }
-
-                    return {
-                        ...baseInfo,
-                        status: isRateLimited ? 'rate-limited' : 'ok',
-                        models: formattedQuotas
-                    };
-                } catch (error) {
+                // Quotas cost Google calls, so a monitor probing /health reuses them (#435)
+                const quotaResult = await healthQuotas.get(account.email, () => loadHealthQuotas(account), { refresh: forceRefresh });
+                if (quotaResult.error !== undefined) {
                     return {
                         ...baseInfo,
                         status: 'error',
-                        error: error.message,
+                        error: quotaResult.error,
                         models: {}
                     };
                 }
+                return {
+                    ...baseInfo,
+                    status: isRateLimited ? 'rate-limited' : 'ok',
+                    models: quotaResult.models
+                };
             })
         );
 
@@ -140,6 +180,23 @@ adminRouter.get('/health', async (req, res) => {
  */
 adminRouter.get('/account-limits', async (req, res) => {
     try {
+        // The agy backend leaves the account pool alone.
+        if (getBackend() === 'agy') {
+            if (req.query.format === 'table') {
+                res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                return res.send('The agy backend uses one account: see its quota with "acc agy status". Account limits apply to the Cloud Code backend.');
+            }
+            return res.json({
+                backend: 'agy',
+                timestamp: new Date().toLocaleString(),
+                totalAccounts: 0,
+                models: [],
+                modelConfig: config.modelMapping || {},
+                accounts: [],
+                ...(req.query.includeHistory === 'true' ? { history: usageStats.getHistory() } : {})
+            });
+        }
+
         await ensureInitialized();
         const allAccounts = accountManager.getAllAccounts();
         const format = req.query.format || 'json';
@@ -148,67 +205,33 @@ adminRouter.get('/account-limits', async (req, res) => {
         // Fetch quotas for each account in parallel
         const results = await Promise.allSettled(
             allAccounts.map(async (account) => {
-                // Skip invalid accounts
+                // Skip invalid accounts (a saved ToS ban shows as banned, so the
+                // dashboard offers Appeal, and Refresh to clear it once lifted)
                 if (account.isInvalid) {
                     return {
                         email: account.email,
-                        status: 'invalid',
+                        status: isBanned(account) ? 'banned' : 'invalid',
                         error: account.invalidReason,
                         models: {}
                     };
                 }
 
-                try {
-                    const token = await accountManager.getTokenForAccount(account);
-
-                    // Fetch subscription tier first to get project ID
-                    const subscription = await getSubscriptionTier(token);
-
-                    // Then fetch quotas with project ID for accurate quota info
-                    const quotas = await getModelQuotas(token, subscription.projectId);
-
-                    // Update account object with fresh data
-                    account.subscription = {
-                        tier: subscription.tier,
-                        projectId: subscription.projectId,
-                        detectedAt: Date.now()
-                    };
-                    account.quota = {
-                        models: quotas,
-                        lastChecked: Date.now()
-                    };
-
-                    // Save updated account data to disk (async, don't wait)
-                    accountManager.saveToDisk().catch(err => {
-                        logger.error('[Server] Failed to save account data:', err);
-                    });
-
+                const r = await refreshAccountQuota(accountManager, account);
+                if (r.status === 'ok') {
                     return {
                         email: account.email,
                         status: 'ok',
                         subscription: account.subscription,
-                        models: quotas
-                    };
-                } catch (error) {
-                    // Detect ToS ban from quota/subscription fetch and mark account invalid
-                    if (error.message?.startsWith('ACCOUNT_BANNED:')) {
-                        accountManager.markInvalid(account.email, 'Account banned — Gemini disabled for Terms of Service violation');
-                        return {
-                            email: account.email,
-                            status: 'banned',
-                            error: 'Account banned — Gemini disabled for Terms of Service violation',
-                            subscription: account.subscription || { tier: 'unknown', projectId: null },
-                            models: {}
-                        };
-                    }
-                    return {
-                        email: account.email,
-                        status: 'error',
-                        error: error.message,
-                        subscription: account.subscription || { tier: 'unknown', projectId: null },
-                        models: {}
+                        models: r.quotas
                     };
                 }
+                return {
+                    email: account.email,
+                    status: r.status,
+                    error: r.error,
+                    subscription: account.subscription || { tier: 'unknown', projectId: null },
+                    models: {}
+                };
             })
         );
 
@@ -417,6 +440,24 @@ adminRouter.get('/account-limits', async (req, res) => {
             status: 'error',
             error: error.message
         });
+    }
+});
+
+/**
+ * Account quotas for the WebUI dashboard (#390): the 5-hour and weekly window of
+ * each quota group. Under /api, so the WebUI password and request guard protect
+ * it, and the dashboard works whether or not an API key is set.
+ */
+adminRouter.get('/api/account-quotas', async (req, res) => {
+    try {
+        if (getBackend() === 'agy') {
+            return res.json({ status: 'ok', backend: 'agy', fetchedAt: new Date().toISOString(), accounts: [] });
+        }
+        await ensureInitialized();
+        res.json({ status: 'ok', ...(await accountQuotaReporter.getAccountQuotas({ refresh: req.query.refresh === 'true' })) });
+    } catch (error: any) {
+        logger.error('[WebUI] Error fetching account quotas:', error);
+        res.status(500).json({ status: 'error', error: error.message });
     }
 });
 

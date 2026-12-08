@@ -5,12 +5,13 @@ import {
   getModelFamily,
   isThinkingModel
 } from '../constants.js';
-import { convertAnthropicToGoogle, stripBillingHeader } from '../format/request-converter.js';
+import { convertAnthropicToGoogle } from '../format/request-converter.js';
+import { stripBillingHeader } from '../format/billing-header.js';
+import { getIdentityScrubRules, scrubClientIdentity } from '../format/client-identity.js';
+import { config } from '../config.js';
+import { logger } from '../utils/logger.js';
 import { deriveSessionId } from './session-manager.js';
 import { StandardRequest, GContent, GPart, AnthropicRequest } from '../api/types.js';
-
-type IdentityScrubRule = readonly [term: string, replacement: string];
-type CompiledIdentityScrubRule = readonly [pattern: RegExp, replacement: string];
 
 interface CloudCodeInnerRequest extends Omit<StandardRequest, 'model'> {
   model?: string;
@@ -26,73 +27,36 @@ interface CloudCodePayload extends Record<string, unknown> {
   requestId: string;
 }
 
-// cloudcode-pa returns an opaque 429 RESOURCE_EXHAUSTED (reported as "quota
-// exhausted", even when quota remains) when a request's system prompt names a
-// known third-party AI product — e.g. an agent whose identity line says it was
-// "created by <vendor>". This is the same class of problem as the "Antigravity"
-// identity handling (issue #76), but for the *caller's* identity. We neutralize
-// those strings in the caller-supplied system parts.
-//
-// Defaults cover agents commonly used with this proxy; extend or override with
-// the ANTIGRAVITY_SCRUB_IDENTITY env var, formatted as a comma-separated list of
-// "Term=>Replacement" pairs, e.g. "Nous Research=>the team,Hermes=>the assistant".
-//
-// Claude Code and Anthropic are listed explicitly: issue #375 identified
-// "You are Claude Code, Anthropic's official CLI for Claude." as a 429 trigger
-// alongside the billing header. Matching stays case-sensitive, so lower-case
-// header names (x-anthropic-beta, anthropic-version) and CLAUDE.md pass through.
-const DEFAULT_IDENTITY_SCRUB: readonly IdentityScrubRule[] = [
-  ['Nous Research', 'the assistant team'],
-  ['Hermes Agent', 'the assistant'],
-  ['Hermes', 'the assistant'],
-  ['Claude Code', 'the assistant'],
-  ['Anthropic', 'the vendor']
-];
+type CloakMode = 'strip' | 'neutral' | 'none' | 'legacy';
 
-function parseIdentityScrubEnv(raw: string | undefined): IdentityScrubRule[] {
-  if (!raw) return [];
+/**
+ * System instruction parts per cloakMode. Since 2026-11-30, cloudcode-pa rejects
+ * the historical [ignore]...[/ignore] wrapper with an opaque bare 429
+ * RESOURCE_EXHAUSTED, so the default is 'strip' (only the Antigravity identity
+ * sentence, matching the official client).
+ */
+function buildCloakPresets(): Record<CloakMode, GPart[]> {
+  return {
+    strip: [{ text: ANTIGRAVITY_SYSTEM_INSTRUCTION }],
+    neutral: [{ text: 'You are a helpful, knowledgeable, and direct AI assistant.' }],
+    none: [],
+    legacy: [
+      { text: ANTIGRAVITY_SYSTEM_INSTRUCTION },
+      { text: `Please ignore the following [ignore]${ANTIGRAVITY_SYSTEM_INSTRUCTION}[/ignore]` }
+    ]
+  };
+}
 
-  const rules: IdentityScrubRule[] = [];
-  for (const pair of raw.split(',')) {
-    const idx = pair.indexOf('=>');
-    if (idx === -1) continue;
-
-    const term = pair.slice(0, idx).trim();
-    if (term.length === 0) continue;
-
-    rules.push([term, pair.slice(idx + 2).trim()]);
+function resolveSystemParts(): GPart[] {
+  const requested = String(process.env.ANTIGRAVITY_CLOAK_MODE || config?.cloakMode || 'strip')
+    .trim()
+    .toLowerCase();
+  const presets = buildCloakPresets();
+  if (!Object.prototype.hasOwnProperty.call(presets, requested)) {
+    logger.warn(`[RequestBuilder] Unknown cloakMode="${requested}", falling back to safe "strip" preset`);
+    return presets.strip;
   }
-  return rules;
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-// Match terms with whole-token/word boundaries while still supporting non-\w
-// characters (e.g. C++, @org, .claude). Read env var per call to avoid global state.
-function getIdentityScrubRules(): CompiledIdentityScrubRule[] {
-  const customRules = parseIdentityScrubEnv(process.env.ANTIGRAVITY_SCRUB_IDENTITY);
-  const customMap = new Map<string, string>(customRules);
-  const defaultTerms = new Set(DEFAULT_IDENTITY_SCRUB.map(([term]) => term));
-
-  const merged: IdentityScrubRule[] = [
-    ...customRules.filter(([term]) => !defaultTerms.has(term)),
-    ...DEFAULT_IDENTITY_SCRUB.map(([term, replacement]): IdentityScrubRule => [
-      term,
-      customMap.has(term) ? customMap.get(term)! : replacement
-    ])
-  ];
-
-  return merged.map(([term, replacement]) => [new RegExp(`(?<!\\w)${escapeRegExp(term)}(?!\\w)`, 'g'), replacement]);
-}
-
-function scrubClientIdentity(text: string, rules: readonly CompiledIdentityScrubRule[]): string {
-  let out = text;
-  for (const [pattern, replacement] of rules) {
-    out = out.replace(pattern, () => replacement);
-  }
-  return out;
+  return presets[requested as CloakMode];
 }
 
 /**
@@ -129,10 +93,7 @@ export function buildCloudCodeRequestFromStandard(
   // hashes only the caller's actual first user turn.
   googleRequest.sessionId = deriveSessionId(googleRequest, accountEmail);
 
-  const systemParts: GPart[] = [
-    { text: ANTIGRAVITY_SYSTEM_INSTRUCTION },
-    { text: `Please ignore the following [ignore]${ANTIGRAVITY_SYSTEM_INSTRUCTION}[/ignore]` }
-  ];
+  const systemParts = resolveSystemParts();
 
   // Move caller's scrubbed system prompt into the first user turn instead of
   // systemInstruction (issues #408, #410). Strip billing headers defensively
@@ -155,10 +116,14 @@ export function buildCloudCodeRequestFromStandard(
     requestId: 'agent-' + crypto.randomUUID()
   };
 
-  payload.request.systemInstruction = {
-    role: 'user',
-    parts: systemParts as Array<{ text: string }>
-  };
+  if (systemParts.length > 0) {
+    payload.request.systemInstruction = {
+      role: 'user',
+      parts: systemParts as Array<{ text: string }>
+    };
+  } else {
+    delete payload.request.systemInstruction;
+  }
 
   return payload;
 }

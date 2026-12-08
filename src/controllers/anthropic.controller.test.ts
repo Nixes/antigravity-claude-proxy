@@ -21,7 +21,8 @@ vi.mock('../auth/token-extractor.js', () => ({
 vi.mock('../cloudcode/index.js', () => ({
     sendMessage: vi.fn().mockResolvedValue({ candidates: [] }),
     sendMessageStream: vi.fn(),
-    isValidModel: vi.fn().mockResolvedValue(true)
+    isValidModel: vi.fn().mockResolvedValue(true),
+    getAvailableModelIds: vi.fn().mockResolvedValue(null)
 }));
 
 vi.mock('../server-state.js', () => ({
@@ -29,6 +30,7 @@ vi.mock('../server-state.js', () => ({
         selectAccount: vi.fn().mockReturnValue({ account: { email: 'test@example.com' } }),
         getTokenForAccount: vi.fn().mockResolvedValue('fake-token'),
         isAllRateLimited: vi.fn().mockReturnValue(false),
+        anyAccountOffers: vi.fn().mockReturnValue(false),
         resetAllRateLimits: vi.fn(),
         clearProjectCache: vi.fn(),
         clearTokenCache: vi.fn()
@@ -110,7 +112,7 @@ describe('Anthropic Controller - Model Mapping & Usage Stats (#402)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.mocked(cloudcode.isValidModel).mockResolvedValue(true);
-        vi.mocked(cloudcode.sendMessage).mockResolvedValue({ model: 'claude-opus-4-6-thinking', candidates: [] });
+        vi.mocked(cloudcode.sendMessage).mockResolvedValue({ model: 'claude-opus-5-5-medium', candidates: [] });
     });
 
     it('resolves built-in model mappings and tracks resolved model on successful non-streaming dispatch', async () => {
@@ -123,9 +125,9 @@ describe('Anthropic Controller - Model Mapping & Usage Stats (#402)', () => {
 
         expect(res.status).toBe(200);
         const passedRequest = vi.mocked(cloudcode.sendMessage).mock.calls[0][0];
-        expect(passedRequest.model).toBe('claude-opus-4-6-thinking');
+        expect(passedRequest.model).toBe('claude-opus-5-5-medium');
         expect(usageStats.track).toHaveBeenCalledTimes(1);
-        expect(usageStats.track).toHaveBeenCalledWith('claude-opus-4-6-thinking');
+        expect(usageStats.track).toHaveBeenCalledWith('claude-opus-5-5-medium');
     });
 
     it('tracks resolved model on streaming dispatch and does not track on invalid requests', async () => {
@@ -149,7 +151,7 @@ describe('Anthropic Controller - Model Mapping & Usage Stats (#402)', () => {
                 stream: true
             });
         expect(streamRes.status).toBe(200);
-        expect(usageStats.track).toHaveBeenCalledWith('claude-sonnet-4-6');
+        expect(usageStats.track).toHaveBeenCalledWith('claude-sonnet-5-5-medium');
     });
 
     it('invokes forceRefresh on authentication_error without ReferenceError and handles empty request body as 400', async () => {

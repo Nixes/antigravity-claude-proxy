@@ -1,13 +1,16 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { accountManager, ensureInitialized, FALLBACK_ENABLED } from '../server-state.js';
-import { sendMessageStandard, sendMessageStreamStandard, isValidModel } from '../cloudcode/index.js';
+import { sendMessageStandard, sendMessageStreamStandard } from '../cloudcode/index.js';
 import { parseOpenAIRequest, formatOpenAIResponse, formatOpenAIStreamChunk, OpenAIStreamState } from '../api/openai.js';
 import { OpenAIRequest, StandardResponse, StandardStreamChunk } from '../api/types.js';
 import { parseError } from '../utils/error-parser.js';
 import { config } from '../config.js';
 import { logger } from '../utils/logger.js';
-import { resolveModelId } from '../utils/model-resolver.js';
+import { resolveUserModelMapping } from '../utils/model-resolver.js';
+import { ClientDisconnectedError } from '../errors.js';
+import { getBackend } from '../backend.js';
+import { resolvePoolModel } from './pool-model.js';
 import usageStats from '../modules/usage-stats.js';
 
 const openaiRouter = Router();
@@ -19,41 +22,42 @@ const openaiRouter = Router();
 openaiRouter.post('/chat/completions', async (req: Request, res: Response) => {
     const flushableRes = res as Response & { flush?: () => void };
     try {
+        // The agy backend answers the Anthropic Messages API only.
+        if (getBackend() === 'agy') {
+            return res.status(501).json({
+                error: {
+                    type: 'not_implemented',
+                    message: 'The OpenAI-compatible API is not available with the agy backend. Use /v1/messages, or switch back with "acc backend cloudcode".'
+                }
+            });
+        }
+
         await ensureInitialized();
 
         const body = (req.body ?? {}) as Partial<OpenAIRequest> & { model?: string; stream?: boolean };
-        const requestedModel = resolveModelId(
+        const requestedModel = resolveUserModelMapping(
             body.model || 'gpt-4o',
             config.modelMapping
         );
 
-        const standardRequest = parseOpenAIRequest({ ...body, model: requestedModel } as OpenAIRequest);
+        const parsedRequest = parseOpenAIRequest({ ...body, model: requestedModel } as OpenAIRequest);
 
-        const modelId = standardRequest.model;
-
-        // Validate model ID before processing
-        const { account: validationAccount } = accountManager.selectAccount();
-        if (validationAccount) {
-            const token = await accountManager.getTokenForAccount(validationAccount);
-            const projectId = validationAccount.subscription?.projectId || null;
-            const valid = await isValidModel(modelId, token, projectId);
-
-            if (!valid) {
-                throw new Error(`invalid_request_error: Invalid model: ${modelId}`);
-            }
-        }
-
-        if (accountManager.isAllRateLimited(modelId)) {
-            logger.warn(`[Server] All accounts rate-limited for ${modelId}. Resetting state for optimistic retry.`);
-            accountManager.resetAllRateLimits();
-        }
+        // Resolve aliases against the live model catalog and validate the model
+        const modelId = await resolvePoolModel(requestedModel);
+        const standardRequest = { ...parsedRequest, model: modelId };
 
         logger.info(`[API] OpenAI Request for model: ${modelId}, stream: ${!!body.stream}`);
 
         if (body.stream) {
+            const clientGone = new AbortController();
+            const onClose = () => {
+                if (!res.writableFinished) clientGone.abort(new ClientDisconnectedError());
+            };
+            res.on('close', onClose);
+
             try {
-                const generator = sendMessageStreamStandard(standardRequest, accountManager, FALLBACK_ENABLED);
-                
+                const generator = sendMessageStreamStandard(standardRequest, accountManager, FALLBACK_ENABLED, { signal: clientGone.signal });
+
                 const firstResult = await generator.next();
                 usageStats.track(modelId);
 
@@ -65,7 +69,7 @@ openaiRouter.post('/chat/completions', async (req: Request, res: Response) => {
                 res.flushHeaders();
 
                 const state: OpenAIStreamState = {
-                    model: requestedModel,
+                    model: modelId,
                     id: `chatcmpl-${crypto.randomUUID().replace(/-/g, '')}`,
                     created: Math.floor(Date.now() / 1000),
                     hasEmittedRole: false,
@@ -93,6 +97,10 @@ openaiRouter.post('/chat/completions', async (req: Request, res: Response) => {
                 res.end();
 
             } catch (error: unknown) {
+                if (clientGone.signal.aborted) {
+                    logger.info(`[API] Client disconnected from ${modelId} stream; upstream request cancelled`);
+                    return;
+                }
                 if (!res.headersSent) {
                     logger.error('[API] Initial stream error:', error);
                     const { errorType, statusCode, errorMessage } = parseError(error);
@@ -106,11 +114,13 @@ openaiRouter.post('/chat/completions', async (req: Request, res: Response) => {
                 
                 logger.error('[API] Mid-stream error:', error);
                 res.end();
+            } finally {
+                res.off('close', onClose);
             }
         } else {
             const googleResponse = await sendMessageStandard(standardRequest, accountManager, FALLBACK_ENABLED);
             usageStats.track(modelId);
-            const openAiResponse = formatOpenAIResponse(googleResponse as StandardResponse, requestedModel);
+            const openAiResponse = formatOpenAIResponse(googleResponse as StandardResponse, modelId);
             res.json(openAiResponse);
         }
     } catch (error: unknown) {

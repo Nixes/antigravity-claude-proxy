@@ -146,6 +146,16 @@ export function isAccountBanned(errorText) {
 }
 
 /**
+ * Whether an error is a Terms of Service ban that Google reported on a model
+ * list, tier or quota call (message starts with ACCOUNT_BANNED:)
+ * @param {*} error
+ * @returns {boolean}
+ */
+export function isBanError(error) {
+    return typeof error?.message === 'string' && error.message.startsWith('ACCOUNT_BANNED:');
+}
+
+/**
  * Detect if 429 error is due to model capacity (not user quota).
  * Capacity issues should retry on same account with shorter delay.
  * @param {string} errorText - Error message from API
@@ -192,7 +202,7 @@ export function calculateSmartBackoff(errorText, serverResetMs, consecutiveFailu
 }
 
 // Periodically clean up stale rate limit state (every 60 seconds)
-setInterval(() => {
+const staleStateCleanup = setInterval(() => {
     const cutoff = Date.now() - RATE_LIMIT_STATE_RESET_MS;
     for (const [key, state] of rateLimitStateByAccountModel.entries()) {
         if (state.lastAt < cutoff) {
@@ -200,3 +210,5 @@ setInterval(() => {
         }
     }
 }, 60000);
+// Housekeeping only: never keep the process alive for it
+staleStateCleanup.unref();

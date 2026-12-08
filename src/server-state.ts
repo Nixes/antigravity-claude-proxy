@@ -1,4 +1,8 @@
 import { AccountManager } from './account-manager/index.js';
+import { ModelCatalogRefresher } from './account-manager/model-catalog.js';
+import { createAccountQuotaReporter } from './cloudcode/quota-summary.js';
+import { getBackend } from './backend.js';
+import { config } from './config.js';
 import { logger } from './utils/logger.js';
 
 // Parse fallback flag directly from command line args to avoid circular dependency
@@ -17,6 +21,16 @@ for (let i = 0; i < args.length; i++) {
 
 // Initialize account manager (will be fully initialized on first request or startup)
 export const accountManager = new AccountManager();
+
+// Per-account 5-hour and weekly quota for GET /v1/account-quotas (Google is asked once per 15 min per account; ?refresh=true once per minute)
+export const accountQuotaReporter = createAccountQuotaReporter({ accountManager });
+
+// Keeps each account's model list (quota.models) filled without the dashboard (#420)
+const modelCatalog = new ModelCatalogRefresher(accountManager, {
+    intervalMs: config.modelCatalogRefreshMs ?? 30 * 60 * 1000,
+    // The agy backend leaves the account pool alone.
+    isActive: () => getBackend() === 'cloudcode'
+});
 
 // Track initialization status
 let isInitialized = false;
@@ -38,6 +52,8 @@ export async function ensureInitialized() {
             isInitialized = true;
             const status = accountManager.getStatus();
             logger.success(`[Server] Account pool initialized: ${status.summary}`);
+            // Load each account's model list in the background (#420)
+            modelCatalog.start();
         } catch (error: any) {
             initError = error;
             initPromise = null; // Allow retry on failure
@@ -47,4 +63,16 @@ export async function ensureInitialized() {
     })();
 
     return initPromise;
+}
+
+/**
+ * Initialize the account pool at startup (instead of on the first request),
+ * which also starts the background model-list refresh. Never throws.
+ */
+export function warmUp(): void {
+    // The agy backend uses its own account, not the pool.
+    if (getBackend() === 'agy') return;
+    ensureInitialized().catch((err: Error) => {
+        logger.debug(`[Server] Startup initialization deferred: ${err.message}`);
+    });
 }
