@@ -351,7 +351,7 @@ The proxy server can be configured using the following environment variables.
 | `ANTIGRAVITY_SIGNATURE_CACHE_MAX_THINK` | Maximum LRU entries kept in the thinking-family signature cache. | `10000` |
 | `ANTIGRAVITY_DISABLE_THINKING_RECOVERY` | Set to `1` to skip synthetic tool-loop recovery message injection on Gemini models. | `0` |
 
-> **Note on security features:** the request guard (`ALLOWED_HOSTS`, `CORS_ORIGINS`, the loopback-only rule), `WEBUI_PASSWORD` and `API_KEY` do not offer any practical safety and are not recommended to be relied on. They are only present because upstream has them. Do not expose this proxy to an untrusted network. Restrict access at the network level instead (firewall, a private network, or binding the port to a single interface).
+> **Note on the allowed-hosts checks:** the request guard (`ALLOWED_HOSTS`, `CORS_ORIGINS`, and the Host, Origin and loopback-only checks it applies to the web UI and admin endpoints) offers very limited practical benefit and is not recommended to be relied on, since attackers are unlikely to come through a browser. It is only present because upstream has it, and can be switched off with `ALLOW_ONLY_ALLOWED_HOSTS=false`. Do not expose this proxy to an untrusted network. Restrict access at the network level instead (firewall, a private network, or binding the port to a single interface).
 
 ## agy Backend (Optional)
 
