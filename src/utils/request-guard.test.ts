@@ -22,7 +22,7 @@ interface GuardConfig {
     webuiPassword?: string;
     allowedHosts?: string | string[];
     corsOrigins?: string | string[];
-    disableRequestGuard?: boolean;
+    allowOnlyAllowedHosts?: boolean;
 }
 
 interface RunOptions {
@@ -282,7 +282,7 @@ describe('request guard', () => {
     });
 });
 
-describe('request guard switch (DISABLE_REQUEST_GUARD)', () => {
+describe('request guard switch (ALLOW_ONLY_ALLOWED_HOSTS)', () => {
     const blocked: RunOptions[] = [
         { host: 'proxy.lan:8080' },
         { origin: 'https://evil.example' },
@@ -297,34 +297,40 @@ describe('request guard switch (DISABLE_REQUEST_GUARD)', () => {
         for (const options of blocked) {
             expect(run({}, options), JSON.stringify(options)).toBe(403);
         }
-        expect(guard.isGuardDisabled({})).toBe(false);
+        expect(guard.isGuardEnabled({})).toBe(true);
     });
 
-    it('is skipped when config.disableRequestGuard is true', () => {
+    it('is skipped when config.allowOnlyAllowedHosts is false', () => {
+        expect(guard.isGuardEnabled({ allowOnlyAllowedHosts: false })).toBe(false);
         for (const options of blocked) {
-            expect(run({ disableRequestGuard: true }, options), JSON.stringify(options)).toBe(200);
+            expect(run({ allowOnlyAllowedHosts: false }, options), JSON.stringify(options)).toBe(200);
         }
     });
 
-    it.each(['true', 'TRUE', '1', 'yes', 'on'])('is skipped when DISABLE_REQUEST_GUARD=%s', (value) => {
-        vi.stubEnv('DISABLE_REQUEST_GUARD', value);
-        expect(guard.isGuardDisabled({})).toBe(true);
+    it('stays on when config.allowOnlyAllowedHosts is true', () => {
+        for (const options of blocked) {
+            expect(run({ allowOnlyAllowedHosts: true }, options), JSON.stringify(options)).toBe(403);
+        }
+    });
+
+    it.each(['false', 'FALSE', '0', 'no', 'off'])('is skipped when ALLOW_ONLY_ALLOWED_HOSTS=%s', (value) => {
+        vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', value);
+        expect(guard.isGuardEnabled({})).toBe(false);
         for (const options of blocked) {
             expect(run({}, options), JSON.stringify(options)).toBe(200);
         }
     });
 
-    it.each(['', 'false', '0', 'no', 'off', 'maybe'])('stays on when DISABLE_REQUEST_GUARD=%j', (value) => {
-        vi.stubEnv('DISABLE_REQUEST_GUARD', value);
-        expect(guard.isGuardDisabled({})).toBe(false);
+    it.each(['', 'true', '1', 'yes', 'on', 'maybe'])('stays on when ALLOW_ONLY_ALLOWED_HOSTS=%j', (value) => {
+        vi.stubEnv('ALLOW_ONLY_ALLOWED_HOSTS', value);
+        expect(guard.isGuardEnabled({})).toBe(true);
         for (const options of blocked) {
             expect(run({}, options), JSON.stringify(options)).toBe(403);
         }
     });
 
-    it('config accepts only boolean true: other values leave the guard on', () => {
-        expect(run({ disableRequestGuard: 'true' as unknown as boolean }, { remote: '192.168.1.30' })).toBe(403);
-        expect(run({ disableRequestGuard: false }, { remote: '192.168.1.30' })).toBe(403);
+    it('config accepts only boolean false: other values leave the guard on', () => {
+        expect(run({ allowOnlyAllowedHosts: 'false' as unknown as boolean }, { remote: '192.168.1.30' })).toBe(403);
     });
 });
 

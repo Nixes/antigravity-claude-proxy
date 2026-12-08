@@ -18,10 +18,10 @@
  * 3. Remote clients: when no WebUI password is set, the WebUI API and admin
  *    endpoints only answer requests from this machine (loopback).
  *
- * The guard can be switched off with DISABLE_REQUEST_GUARD=true (or
- * "disableRequestGuard": true in config.json) for deployments that control
- * access another way, such as a trusted LAN, a container network or a reverse
- * proxy. See isGuardDisabled.
+ * The whole guard (all three checks) can be switched off with
+ * ALLOW_ONLY_ALLOWED_HOSTS=false (or "allowOnlyAllowedHosts": false in
+ * config.json) for deployments that control access another way, such as a
+ * trusted LAN, a container network or a reverse proxy. See isGuardEnabled.
  */
 
 import crypto from 'crypto';
@@ -30,14 +30,17 @@ import net from 'net';
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1']);
 
 /**
- * True when the operator switched the request guard off. Read on every request
- * so a config change applies without a restart.
+ * False only when the operator explicitly switched the request guard off with
+ * ALLOW_ONLY_ALLOWED_HOSTS=false (also 0, no, off) or
+ * "allowOnlyAllowedHosts": false in config.json. Anything else, including an
+ * unset or unrecognised value, leaves it on. Read on every request so a config
+ * change applies without a restart.
  * @param {Object} [cfg] - the live config object
  * @returns {boolean}
  */
-export function isGuardDisabled(cfg = {}) {
-    if (cfg?.disableRequestGuard === true) return true;
-    return /^(1|true|yes|on)$/i.test(String(process.env.DISABLE_REQUEST_GUARD ?? '').trim());
+export function isGuardEnabled(cfg = {}) {
+    if (cfg?.allowOnlyAllowedHosts === false) return false;
+    return !/^(0|false|no|off)$/i.test(String(process.env.ALLOW_ONLY_ALLOWED_HOSTS ?? '').trim());
 }
 
 /**
@@ -164,7 +167,7 @@ export function createRequestGuard({ getConfig, logger, isProtected = isAdminPat
         if (!isProtected(req.path)) return next();
 
         const cfg = getConfig ? getConfig() : {};
-        if (isGuardDisabled(cfg)) return next();
+        if (!isGuardEnabled(cfg)) return next();
 
         const allowedHosts = [...toList(cfg.allowedHosts), ...toList(process.env.ALLOWED_HOSTS)];
         const allowedOrigins = [...toList(cfg.corsOrigins), ...toList(process.env.CORS_ORIGINS)];
